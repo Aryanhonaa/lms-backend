@@ -1,20 +1,18 @@
 import { ProgramStatus, Role } from "../generated/prisma";
+import { env } from "../config/env";
 import { prisma } from "../config/prisma";
 import { programRepository } from "../repositories/program.repository";
 import { programTrainerRepository } from "../repositories/program-trainer.repository";
 import { fileStorage } from "../storage";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
+import { parseCivilDate } from "../utils/timezone";
 import { isProgramReviewer } from "../utils/roles";
 
 const EDITABLE_STATUSES: ProgramStatus[] = [ProgramStatus.DRAFT, ProgramStatus.REJECTED];
 
 function parseDate(value: string | Date | null | undefined): Date | null {
-  if (!value) {
-    return null;
-  }
-
-  return value instanceof Date ? value : new Date(value);
+  return parseCivilDate(value, env.timezone);
 }
 
 function assertCanAssignTrainers(user: AuthUser, program: { status: ProgramStatus }) {

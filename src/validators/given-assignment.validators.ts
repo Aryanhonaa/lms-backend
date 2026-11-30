@@ -1,0 +1,59 @@
+import { z } from "zod";
+
+const attachmentSchema = z.object({
+  label: z.string().trim().min(1).max(120),
+  url: z.string().trim().url().max(500),
+});
+
+const targetSchema = z.object({
+  type: z.enum(["BATCH", "TRAINEES"]),
+  traineeIds: z.array(z.string().uuid()).max(200).optional(),
+  includeFuture: z.boolean().optional(),
+});
+
+export const createGivenAssignmentSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  instructions: z.string().trim().max(20000).optional().default(""),
+  batchId: z.string().uuid(),
+  programId: z.string().uuid().nullable().optional(),
+  dueAt: z.string().datetime().nullable().optional(),
+  maxMarks: z.number().int().min(1).max(1000).nullable().optional(),
+  allowLate: z.boolean().optional().default(true),
+  includeFuture: z.boolean().optional().default(false),
+  submissionType: z.enum(["TEXT", "FILE", "LINK", "ANY"]).optional().default("TEXT"),
+  attachments: z.array(attachmentSchema).max(8).optional().default([]),
+  status: z.enum(["DRAFT", "PUBLISHED"]).optional().default("DRAFT"),
+  target: targetSchema,
+});
+
+export const updateGivenAssignmentSchema = z.object({
+  title: z.string().trim().min(1).max(160).optional(),
+  instructions: z.string().trim().max(20000).optional(),
+  programId: z.string().uuid().nullable().optional(),
+  dueAt: z.string().datetime().nullable().optional(),
+  maxMarks: z.number().int().min(1).max(1000).nullable().optional(),
+  allowLate: z.boolean().optional(),
+  includeFuture: z.boolean().optional(),
+  submissionType: z.enum(["TEXT", "FILE", "LINK", "ANY"]).optional(),
+  attachments: z.array(attachmentSchema).max(8).optional(),
+  status: z.enum(["DRAFT", "PUBLISHED", "CLOSED"]).optional(),
+  target: targetSchema.optional(),
+  addTraineeIds: z.array(z.string().uuid()).max(200).optional(),
+});
+
+export const gradeGivenSubmissionSchema = z.object({
+  action: z.enum(["GRADE", "RETURN"]),
+  marks: z.number().int().min(0).max(1000).nullable().optional(),
+  feedback: z.string().trim().max(8000).optional().default(""),
+});
+
+export const submitGivenAssignmentSchema = z.object({
+  text: z.string().trim().max(20000).optional().default(""),
+  fileUrls: z.array(z.string().trim().url().max(500)).max(5).optional().default([]),
+  linkUrl: z.string().trim().max(500).optional().default(""),
+});
+
+export type CreateGivenAssignmentInput = z.infer<typeof createGivenAssignmentSchema>;
+export type UpdateGivenAssignmentInput = z.infer<typeof updateGivenAssignmentSchema>;
+export type GradeGivenSubmissionInput = z.infer<typeof gradeGivenSubmissionSchema>;
+export type SubmitGivenAssignmentInput = z.infer<typeof submitGivenAssignmentSchema>;

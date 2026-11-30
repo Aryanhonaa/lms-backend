@@ -10,12 +10,19 @@ export function isPlatformGovernor(role: Role): boolean {
 
 export function creatableRolesFor(actor: Role): Role[] {
   if (actor === Role.SUPER_ADMIN) {
-    return [Role.ADMIN, Role.TRAINER, Role.TRAINEE];
+    return [Role.ADMIN, Role.TRAINER, Role.TRAINEE, Role.TEAM_LEAD];
   }
   if (actor === Role.ADMIN) {
     return [Role.TRAINER, Role.TRAINEE];
   }
   return [];
+}
+
+export function mayHandOver(actor: { role: Role; canHandOver?: boolean }): boolean {
+  if (actor.role === Role.SUPER_ADMIN) {
+    return true;
+  }
+  return actor.role === Role.ADMIN && actor.canHandOver !== false;
 }
 
 export function canCreateRole(actor: Role, target: Role): boolean {
@@ -24,7 +31,7 @@ export function canCreateRole(actor: Role, target: Role): boolean {
 
 export function deletableRolesFor(actor: Role): Role[] {
   if (actor === Role.SUPER_ADMIN) {
-    return [Role.SUPER_ADMIN, Role.ADMIN, Role.TRAINER, Role.TRAINEE];
+    return [Role.SUPER_ADMIN, Role.ADMIN, Role.TRAINER, Role.TRAINEE, Role.TEAM_LEAD];
   }
   if (actor === Role.ADMIN) {
     return [Role.TRAINER, Role.TRAINEE];

@@ -61,6 +61,10 @@ export const fileController = {
     sendSuccess(res, await fileService.adminItemAccess(req.user!, itemType(req), routeParam(req, "itemId")));
   },
 
+  async teamLeadItemAccess(req: Request, res: Response) {
+    sendSuccess(res, await fileService.teamLeadItemAccess(req.user!, itemType(req), routeParam(req, "itemId")));
+  },
+
   async traineeItemAccess(req: Request, res: Response) {
     sendSuccess(
       res,

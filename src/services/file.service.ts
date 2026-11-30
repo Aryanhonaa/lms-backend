@@ -1,3 +1,4 @@
+import { ProgramStatus } from "../generated/prisma";
 import { env } from "../config/env";
 import { prisma } from "../config/prisma";
 import { contentAttachmentRepository } from "../repositories/content-attachment.repository";
@@ -31,6 +32,13 @@ export type FileAccess = {
   fileSize: number;
   expiresAt: string | null;
 };
+
+async function assertTeamLeadPublished(programId: string) {
+  const program = await prisma.program.findUnique({ where: { id: programId }, select: { status: true } });
+  if (!program || (program.status !== ProgramStatus.APPROVED && program.status !== ProgramStatus.PUBLISHED)) {
+    throw ApiError.forbidden("You don't have access to this file.");
+  }
+}
 
 const CURRICULUM_PURPOSE: Record<CurriculumItemType, UploadPurpose> = {
   VIDEO: "VIDEO",
@@ -348,6 +356,17 @@ export const fileService = {
     return accessFor(file, `/api/v1/admin/items/${itemType}/${itemId}/file/stream`);
   },
 
+  /** Team Lead preview of materials on an approved or published course. */
+  async teamLeadItemAccess(user: AuthUser, itemType: CurriculumItemType, itemId: string): Promise<FileAccess> {
+    if (user.role !== "TEAM_LEAD") {
+      throw ApiError.forbidden();
+    }
+    const record = await loadCurriculumItem(itemType, itemId);
+    await assertTeamLeadPublished(record.day.week.programId);
+    const file = requireStoredFile(record);
+    return accessFor(file, `/api/v1/team-lead/items/${itemType}/${itemId}/file/stream`);
+  },
+
   /** Trainee access to curriculum media, gated by enrollment and unlock rules. */
   async traineeItemAccess(
     user: AuthUser,
@@ -374,6 +393,8 @@ export const fileService = {
       await programService.requireTrainerOnProgram(user, record.day.week.programId);
     } else if (isProgramReviewer(user.role)) {
       await programService.requireCanView(user, record.day.week.programId);
+    } else if (user.role === "TEAM_LEAD") {
+      await assertTeamLeadPublished(record.day.week.programId);
     } else {
       throw ApiError.forbidden("You don't have access to this file.");
     }
@@ -551,11 +572,20 @@ export const fileService = {
       await programService.requireTrainerOnProgram(user, programId);
     } else if (isProgramReviewer(user.role)) {
       await programService.requireCanView(user, programId);
+    } else if (user.role === "TEAM_LEAD") {
+      await assertTeamLeadPublished(programId);
     } else {
       throw ApiError.forbidden("You don't have access to this file.");
     }
 
-    const role = user.role === "TRAINEE" ? "trainee" : user.role === "TRAINER" ? "trainer" : "admin";
+    const role =
+      user.role === "TRAINEE"
+        ? "trainee"
+        : user.role === "TRAINER"
+          ? "trainer"
+          : user.role === "TEAM_LEAD"
+            ? "team-lead"
+            : "admin";
     return accessFor(attachment, `/api/v1/${role}/attachments/${attachment.id}/file/stream`);
   },
 

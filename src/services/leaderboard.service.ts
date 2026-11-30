@@ -161,13 +161,16 @@ async function computeBoard(programId: string, batchId: string) {
 
   if (ranked.length >= 2) {
     // Don't block the leaderboard response on badge writes.
-    void achievementRepository.ensureCatalog().then(() =>
-      Promise.all(
-        ranked
-          .filter((item) => item.rank === 1)
-          .map((row) => achievementRepository.grant(row.userId, AchievementKey.TOP_PERFORMER, row.enrollmentId)),
-      ),
-    );
+    void achievementRepository
+      .ensureCatalog()
+      .then(() =>
+        Promise.all(
+          ranked
+            .filter((item) => item.rank === 1)
+            .map((row) => achievementRepository.grant(row.userId, AchievementKey.TOP_PERFORMER, row.enrollmentId)),
+        ),
+      )
+      .catch(() => undefined);
   }
 
   return {

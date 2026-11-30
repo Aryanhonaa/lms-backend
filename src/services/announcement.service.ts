@@ -28,6 +28,50 @@ function announcementContent(body: string): { body: string; actionHref: string |
   };
 }
 
+const AUTO_NOTICE = /^(Graded|Grade updated|Answers available):\s*/;
+
+function noticeMatchesAttemptBatch(
+  row: { title: string; batchId: string | null },
+  attempts: Array<{ quiz: { title: string }; enrollment: { batchId: string } }>,
+) {
+  if (!row.batchId || !AUTO_NOTICE.test(row.title)) {
+    return true;
+  }
+  const quizTitle = row.title.replace(AUTO_NOTICE, "");
+  const matching = attempts.filter((attempt) => attempt.quiz.title === quizTitle);
+  if (matching.length === 0) {
+    return true;
+  }
+  return matching.some((attempt) => attempt.enrollment.batchId === row.batchId);
+}
+
+function dedupeAutoNotices<T extends { title: string; batchId: string | null; createdAt: Date }>(
+  rows: T[],
+  attempts: Array<{ quiz: { title: string }; enrollment: { batchId: string } }>,
+): T[] {
+  const plain: T[] = [];
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    if (!AUTO_NOTICE.test(row.title)) {
+      plain.push(row);
+      continue;
+    }
+    const key = row.title.replace(/\s+/g, " ").trim().toLowerCase();
+    const list = groups.get(key) ?? [];
+    list.push(row);
+    groups.set(key, list);
+  }
+  const picked: T[] = [];
+  for (const list of groups.values()) {
+    const quizTitle = list[0].title.replace(AUTO_NOTICE, "").trim();
+    const latest = attempts.find((attempt) => attempt.quiz.title === quizTitle);
+    const match = latest ? list.find((row) => row.batchId === latest.enrollment.batchId) : undefined;
+    const sorted = [...list].sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime());
+    picked.push(match ?? sorted[0]);
+  }
+  return [...plain, ...picked].sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime());
+}
+
 function uniqueIds(values: string[] | undefined): string[] {
   return [...new Set((values ?? []).map((id) => id.trim()).filter(Boolean))];
 }
@@ -128,9 +172,17 @@ export const announcementService = {
     const rows = await announcementRepository.listRecent(80);
     const trainerPrograms =
       user.role === Role.TRAINER ? (await programService.listForTrainer(user.id)).map((row) => row.id) : [];
-    const traineePrograms =
+    const traineeEnrollments =
+      user.role === Role.TRAINEE ? await enrollmentRepository.findByUser(user.id) : [];
+    const traineePrograms = traineeEnrollments.map((row) => row.programId);
+    const traineeBatchIds = new Set(traineeEnrollments.map((row) => row.batchId));
+    const attemptBatches =
       user.role === Role.TRAINEE
-        ? (await enrollmentRepository.findByUser(user.id)).map((row) => row.programId)
+        ? await prisma.assessmentAttempt.findMany({
+            where: { enrollment: { userId: user.id } },
+            select: { quiz: { select: { title: true } }, enrollment: { select: { batchId: true } } },
+            orderBy: { createdAt: "desc" },
+          })
         : [];
 
     const announcements = rows.filter((row) => {
@@ -151,7 +203,13 @@ export const announcementService = {
           return trainerPrograms.includes(row.programId);
         }
         if (user.role === Role.TRAINEE) {
-          return traineePrograms.includes(row.programId);
+          if (!traineePrograms.includes(row.programId)) {
+            return false;
+          }
+          if (row.batchId && !traineeBatchIds.has(row.batchId)) {
+            return false;
+          }
+          return noticeMatchesAttemptBatch(row, attemptBatches);
         }
       }
       if (row.audience === AnnouncementAudience.TRAINEES_SELECTED) {
@@ -159,14 +217,18 @@ export const announcementService = {
           return Boolean(row.programId && trainerPrograms.includes(row.programId));
         }
         if (user.role === Role.TRAINEE) {
-          return row.recipients.some((item) => item.userId === user.id);
+          if (!row.recipients.some((item) => item.userId === user.id)) {
+            return false;
+          }
+          return noticeMatchesAttemptBatch(row, attemptBatches);
         }
       }
       return false;
     });
 
     const includeRecipients = user.role !== Role.TRAINEE;
-    return { announcements: announcements.map((row) => toPayload(row, { includeRecipients })) };
+    const deduped = dedupeAutoNotices(announcements, attemptBatches);
+    return { announcements: deduped.map((row) => toPayload(row, { includeRecipients })) };
   },
 
   async inbox(user: AuthUser) {
@@ -183,15 +245,37 @@ export const announcementService = {
         id: item.id,
         title: item.title,
         body: item.body,
-        programTitle: item.program?.title ?? item.batch?.name ?? null,
+        programTitle: item.program?.title ?? null,
+        batchName: item.batch?.name ?? null,
         createdAt,
         read: isOwn || readSet.has(item.id),
         href: item.actionHref ?? href,
       };
     });
 
-    const unreadCount = announcements.filter((item) => item.createdBy.id !== user.id && !readSet.has(item.id)).length;
-    return { unreadCount, notifications };
+    const notices = await prisma.userNotice.findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: "desc" },
+      take: 12,
+    });
+    for (const notice of notices) {
+      notifications.push({
+        id: notice.id,
+        title: notice.title,
+        body: notice.body,
+        programTitle: notice.programTitle,
+        batchName: notice.batchName,
+        createdAt: notice.createdAt.toISOString(),
+        read: Boolean(notice.readAt),
+        href: notice.href || href,
+      });
+    }
+    notifications.sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+
+    const unreadCount =
+      announcements.filter((item) => item.createdBy.id !== user.id && !readSet.has(item.id)).length +
+      notices.filter((item) => !item.readAt).length;
+    return { unreadCount, notifications: notifications.slice(0, 12) };
   },
 
   async markRead(user: AuthUser, requestedIds?: string[]) {
@@ -199,6 +283,17 @@ export const announcementService = {
     const allowed = new Set(announcements.map((item) => item.id));
     const ids = (requestedIds?.length ? requestedIds : announcements.map((item) => item.id)).filter((id) => allowed.has(id));
     await announcementRepository.markRead(user.id, ids);
+    const noticeIds = (requestedIds?.length ? requestedIds : []).filter((id) => !allowed.has(id));
+    if (!requestedIds?.length || noticeIds.length) {
+      await prisma.userNotice.updateMany({
+        where: {
+          userId: user.id,
+          readAt: null,
+          ...(requestedIds?.length ? { id: { in: noticeIds } } : {}),
+        },
+        data: { readAt: new Date() },
+      });
+    }
     return this.inbox(user);
   },
 };

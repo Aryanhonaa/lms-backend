@@ -28,6 +28,7 @@ export type FunnelTraineeInput = {
   finalExamAttempted: boolean;
   certificateStatus: "VALID" | "REVOKED" | null;
   handedOver: boolean;
+  teamLeadHandover?: boolean;
 };
 
 export type FunnelBatchInput = {
@@ -44,6 +45,7 @@ export type ClassifiedTrainee = {
   appeared: boolean;
   certified: boolean;
   handedOver: boolean;
+  countsNow: boolean;
 };
 
 export type BatchFunnel = {
@@ -120,14 +122,24 @@ export function classifyTrainee(
     }
     const stage: TraineeStage =
       attrition === "HR" ? "HR_ATTRITION" : trainee.status === "TERMINATED" ? "TERMINATED" : "LEFT";
-    return { stage, attrition, joinDay, joinedLate, exitDay, appeared: false, certified: false, handedOver: false };
+    return {
+      stage,
+      attrition,
+      joinDay,
+      joinedLate,
+      exitDay,
+      appeared: false,
+      certified: false,
+      handedOver: false,
+      countsNow: Boolean(batch.startYmd && batch.startYmd <= todayYmd && trainee.joinedYmd <= todayYmd),
+    };
   }
 
   const certified =
     trainee.certificateStatus === "VALID" ||
     (trainee.courseOutcome === "PASSED" && trainee.certificateStatus !== "REVOKED");
   const appeared = certified || trainee.finalExamAttempted || trainee.courseOutcome !== "PENDING";
-  const handedOver = certified && trainee.handedOver;
+  const handedOver = Boolean(trainee.teamLeadHandover) || (certified && trainee.handedOver);
   const trainingDone =
     Boolean(batch.actualCompletionYmd) ||
     trainee.progress >= 100 ||
@@ -146,7 +158,17 @@ export function classifyTrainee(
     stage = "IN_TRAINING";
   }
 
-  return { stage, attrition: null, joinDay, joinedLate, exitDay: null, appeared, certified, handedOver };
+  return {
+    stage,
+    attrition: null,
+    joinDay,
+    joinedLate,
+    exitDay: null,
+    appeared,
+    certified,
+    handedOver,
+    countsNow: Boolean(batch.startYmd && batch.startYmd <= todayYmd && trainee.joinedYmd <= todayYmd),
+  };
 }
 
 export function emptyFunnel(): BatchFunnel {
@@ -154,8 +176,9 @@ export function emptyFunnel(): BatchFunnel {
 }
 
 export function summarizeFunnel(rows: ClassifiedTrainee[], day7Locked: boolean): BatchFunnel {
-  const count = (predicate: (row: ClassifiedTrainee) => boolean) => rows.filter(predicate).length;
-  const actualHc = rows.length;
+  const counted = rows.filter((row) => row.countsNow);
+  const count = (predicate: (row: ClassifiedTrainee) => boolean) => counted.filter(predicate).length;
+  const actualHc = counted.length;
   const hrAttrition = count((row) => row.attrition === "HR");
   const earlyExits = count((row) => row.attrition === "EARLY");
   const day7Hc = actualHc - hrAttrition - earlyExits;

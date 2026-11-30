@@ -125,6 +125,12 @@ describe("trainee classification", () => {
     const row = classifyTrainee(trainee({ handedOver: true }), batch, saturdaysOff, today);
     expect(row.handedOver).toBe(false);
   });
+
+  it("counts an active Team Lead handover before certification", () => {
+    const row = classifyTrainee(trainee({ teamLeadHandover: true }), batch, saturdaysOff, today);
+    expect(row.handedOver).toBe(true);
+    expect(row.stage).toBe("HANDED_OVER");
+  });
 });
 
 describe("batch funnel", () => {

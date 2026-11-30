@@ -1048,11 +1048,18 @@ function summaryFromSnapshot(
   };
 }
 
+const programTreeCache = new Map<string, { at: number; program: ProgramTree }>();
+
 async function loadProgram(programId: string): Promise<ProgramTree> {
+  const cached = programTreeCache.get(programId);
+  if (cached && Date.now() - cached.at < 30_000) {
+    return cached.program;
+  }
   const program = await programRepository.findTreeById(programId);
   if (!program) {
     throw ApiError.notFound("Program not found");
   }
+  programTreeCache.set(programId, { at: Date.now(), program });
   return program;
 }
 
@@ -1081,6 +1088,9 @@ async function persist(enrollmentId: string, view: ProgressComputation) {
   });
   await interventionService.evaluateEnrollment(enrollmentId);
   await achievementService.evaluateEnrollment(enrollmentId);
+  if (view.course.outcome !== "PASSED") {
+    return;
+  }
   const { certificateService } = await import("./certificate.service");
   await certificateService.issueIfEligible(enrollmentId);
 }
@@ -1147,7 +1157,7 @@ export const progressService = {
       enrollment.id,
       this.factsFromEnrollment(enrollment),
     );
-    await persist(enrollment.id, view);
+    void persist(enrollment.id, view).catch(() => undefined);
     const lock = await sequenceLockReason(user.id, enrollment.batchId, programId);
     return lock ? applyCourseSequenceLock(view, lock) : view;
   },
@@ -1204,70 +1214,64 @@ export const progressService = {
   async listSummaries(userId: string) {
     await enrollmentService.ensureVisibleEnrollments(userId);
     const enrollments = await enrollmentRepository.findByUser(userId);
-    const summaries = [];
+    const visible = enrollments.filter((enrollment) => VISIBLE_STATUSES.includes(enrollment.program.status));
+    const summaries = await Promise.all(
+      visible.map(async (enrollment) => {
+        const snapshot = parseSnapshot(enrollment.progressSnapshot);
+        const canUseSnapshot =
+          snapshot &&
+          snapshot.programUpdatedAt === enrollment.program.updatedAt.toISOString() &&
+          enrollment.program.trainingMode === "PROGRESSION";
+        const lock = await sequenceLockReason(userId, enrollment.batchId, enrollment.programId);
+        if (canUseSnapshot && snapshot) {
+          return {
+            ...summaryFromSnapshot(enrollment, snapshot),
+            sequenceLocked: Boolean(lock),
+            sequenceLockReason: lock,
+          };
+        }
 
-    for (const enrollment of enrollments) {
-      if (!VISIBLE_STATUSES.includes(enrollment.program.status)) {
-        continue;
-      }
-
-      const snapshot = parseSnapshot(enrollment.progressSnapshot);
-      const canUseSnapshot =
-        snapshot &&
-        snapshot.programUpdatedAt === enrollment.program.updatedAt.toISOString() &&
-        enrollment.program.trainingMode === "PROGRESSION";
-
-      const lock = await sequenceLockReason(userId, enrollment.batchId, enrollment.programId);
-
-      if (canUseSnapshot) {
-        summaries.push({
-          ...summaryFromSnapshot(enrollment, snapshot),
+        const withFacts = await enrollmentRepository.findFactsById(enrollment.id);
+        const program = await loadProgram(enrollment.programId);
+        const view = this.compute(
+          withBatchWindow(program, withFacts?.batch ?? enrollment.batch),
+          enrollment.id,
+          this.factsFromEnrollment(withFacts ?? {
+            completions: [],
+            assessmentAttempts: [],
+            assignmentSubmissions: [],
+          }),
+        );
+        void persist(enrollment.id, view);
+        return {
+          id: enrollment.id,
+          status: view.enrollment.status,
+          overallProgress: view.progress.percent,
+          currentWeekIndex: view.enrollment.currentWeekIndex,
+          currentDayIndex: view.enrollment.currentDayIndex,
+          program: toLearnView(view).program,
+          batch: enrollment.batch
+            ? {
+                id: enrollment.batch.id,
+                name: enrollment.batch.name,
+                sortOrder: enrollment.batch.sortOrder ?? 0,
+                familyId: enrollment.batch.linkedFromBatchId ?? enrollment.batch.id,
+              }
+            : null,
+          currentWeek: view.currentWeek,
+          currentDay: view.currentDay,
+          nextActivity: toLearnPathActivity(view.nextActivity),
+          course: view.course,
+          progress: {
+            completedRequired: view.progress.completedRequired,
+            totalRequired: view.progress.totalRequired,
+            percent: view.progress.percent,
+          },
           sequenceLocked: Boolean(lock),
           sequenceLockReason: lock,
-        });
-        continue;
-      }
-
-      const withFacts = await enrollmentRepository.findFactsById(enrollment.id);
-      const program = await loadProgram(enrollment.programId);
-      const view = this.compute(
-        withBatchWindow(program, withFacts?.batch ?? enrollment.batch),
-        enrollment.id,
-        this.factsFromEnrollment(withFacts ?? {
-          completions: [],
-          assessmentAttempts: [],
-          assignmentSubmissions: [],
-        }),
-      );
-      await persist(enrollment.id, view);
-      summaries.push({
-        id: enrollment.id,
-        status: view.enrollment.status,
-        overallProgress: view.progress.percent,
-        currentWeekIndex: view.enrollment.currentWeekIndex,
-        currentDayIndex: view.enrollment.currentDayIndex,
-        program: toLearnView(view).program,
-        batch: enrollment.batch
-          ? {
-              id: enrollment.batch.id,
-              name: enrollment.batch.name,
-              sortOrder: enrollment.batch.sortOrder ?? 0,
-              familyId: enrollment.batch.linkedFromBatchId ?? enrollment.batch.id,
-            }
-          : null,
-        currentWeek: view.currentWeek,
-        currentDay: view.currentDay,
-        nextActivity: toLearnPathActivity(view.nextActivity),
-        course: view.course,
-        progress: {
-          completedRequired: view.progress.completedRequired,
-          totalRequired: view.progress.totalRequired,
-          percent: view.progress.percent,
-        },
-        sequenceLocked: Boolean(lock),
-        sequenceLockReason: lock,
-      });
-    }
+        };
+      }),
+    );
 
     return summaries;
   },

@@ -79,6 +79,38 @@ export const assessmentRepository = {
     return Promise.all(quizzes.map((quiz) => withLocation(quiz)));
   },
 
+  findQuizzesForQueue(programIds: string[]) {
+    if (programIds.length === 0) {
+      return Promise.resolve([]);
+    }
+    return prisma.quiz.findMany({
+      where: {
+        OR: [
+          { programId: { in: programIds } },
+          { week: { programId: { in: programIds } } },
+          { day: { week: { programId: { in: programIds } } } },
+        ],
+      },
+      select: {
+        id: true,
+        title: true,
+        kind: true,
+        passingScore: true,
+        programId: true,
+        weekId: true,
+        dayId: true,
+        program: { select: { id: true, title: true } },
+        week: { select: { title: true, programId: true, program: { select: { id: true, title: true } } } },
+        day: {
+          select: {
+            title: true,
+            week: { select: { title: true, programId: true, program: { select: { id: true, title: true } } } },
+          },
+        },
+      },
+    });
+  },
+
   findAttemptsForEnrollment(enrollmentId: string, quizId?: string) {
     return prisma.assessmentAttempt.findMany({
       where: { enrollmentId, ...(quizId ? { quizId } : {}) },

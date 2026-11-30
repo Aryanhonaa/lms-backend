@@ -68,6 +68,7 @@ export const adminPeopleService = {
         status: enrollment.status,
         enrolledAt: enrollment.createdAt.toISOString(),
         enrolledBy: enrollment.enrolledBy,
+        batch: enrollment.batch ? { id: enrollment.batch.id, name: enrollment.batch.name } : null,
         progress,
       });
     }

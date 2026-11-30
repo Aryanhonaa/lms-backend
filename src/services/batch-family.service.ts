@@ -26,18 +26,27 @@ export function familyCourseOutcome(
   return "PENDING";
 }
 
+const familyRootCache = new Map<string, { at: number; batch: Awaited<ReturnType<typeof programBatchRepository.findById>> }>();
+
 export async function loadFamilyRoot(batchId: string) {
+  const cached = familyRootCache.get(batchId);
+  if (cached && Date.now() - cached.at < 15_000) {
+    return cached.batch;
+  }
   const batch = await programBatchRepository.findById(batchId);
-  if (!batch) {
-    return null;
+  const root = !batch || !batch.linkedFromBatchId ? batch : await programBatchRepository.findById(batch.linkedFromBatchId);
+  const entry = { at: Date.now(), batch: root };
+  familyRootCache.set(batchId, entry);
+  if (root) {
+    familyRootCache.set(root.id, entry);
   }
-  if (!batch.linkedFromBatchId) {
-    return batch;
-  }
-  return programBatchRepository.findById(batch.linkedFromBatchId);
+  return root;
 }
 
-export async function backfillFamilyEnrollments(userId: string) {
+/** Coalesce concurrent post-login fan-out so parallel trainee APIs share one backfill. */
+const backfillInFlight = new Map<string, Promise<void>>();
+
+async function runBackfillFamilyEnrollments(userId: string) {
   const enrollments = await prisma.enrollment.findMany({
     where: { userId, status: { not: "REMOVED" } },
     select: {
@@ -90,6 +99,20 @@ export async function backfillFamilyEnrollments(userId: string) {
       }
     }
   }
+}
+
+export async function backfillFamilyEnrollments(userId: string) {
+  const existing = backfillInFlight.get(userId);
+  if (existing) {
+    return existing;
+  }
+  const run = runBackfillFamilyEnrollments(userId)
+    .catch(() => undefined)
+    .finally(() => {
+      backfillInFlight.delete(userId);
+    });
+  backfillInFlight.set(userId, run);
+  return run;
 }
 
 export async function sequenceLockReason(userId: string, batchId: string | null | undefined, programId: string) {

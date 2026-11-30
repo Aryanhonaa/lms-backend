@@ -297,9 +297,26 @@ async function listFilterOptions(viewer: AuthUser) {
     orderBy: { title: "asc" },
   });
 
+  const programRows = [...new Map(programs.map((row) => [row.id, row])).values()];
+  const titleCount = new Map<string, number>();
+  for (const row of programRows) {
+    titleCount.set(row.title, (titleCount.get(row.title) ?? 0) + 1);
+  }
+  const batchRows = [...new Map(programRows.flatMap((row) => row.batches.map((batch) => [batch.id, { ...batch, courseTitle: row.title }] as const))).values()];
+  const batchNameCount = new Map<string, number>();
+  for (const row of batchRows) {
+    batchNameCount.set(row.name, (batchNameCount.get(row.name) ?? 0) + 1);
+  }
   return {
-    programs: programs.map((row) => ({ id: row.id, title: row.title })),
-    batches: programs.flatMap((row) => row.batches),
+    programs: programRows.map((row) => ({
+      id: row.id,
+      title: (titleCount.get(row.title) ?? 0) > 1 ? `${row.title} · ${row.id.slice(0, 4)}` : row.title,
+    })),
+    batches: batchRows.map((row) => ({
+      id: row.id,
+      name: (batchNameCount.get(row.name) ?? 0) > 1 ? `${row.name} · ${row.courseTitle}` : row.name,
+      programId: row.programId,
+    })),
     trainees: await listScopedTrainees(viewer),
   };
 }

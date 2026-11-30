@@ -15,7 +15,8 @@
     "prisma:deploy": "prisma migrate deploy",
     "prisma:seed": "prisma db seed",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "cleanup:misattached": "node ./scripts/reassign-misattached-progress.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1118.0",

@@ -7,6 +7,7 @@ export const userPublicSelect = {
   email: true,
   role: true,
   isActive: true,
+  canHandOver: true,
   avatarUrl: true,
   createdAt: true,
   updatedAt: true,
@@ -93,13 +94,14 @@ export const userRepository = {
     });
   },
 
-  create(input: { name: string; email: string; passwordHash: string; role: Role }) {
+  create(input: { name: string; email: string; passwordHash: string; role: Role; canHandOver?: boolean }) {
     return prisma.user.create({
       data: {
         name: input.name,
         email: input.email.toLowerCase(),
         passwordHash: input.passwordHash,
         role: input.role,
+        ...(input.canHandOver === undefined ? {} : { canHandOver: input.canHandOver }),
       },
       select: userPublicSelect,
     });
@@ -121,13 +123,18 @@ export const userRepository = {
     });
   },
 
-  updateAccount(userId: string, input: { name: string; email: string; passwordHash?: string }) {
+  updateAccount(
+    userId: string,
+    input: { name: string; email: string; passwordHash?: string; isActive?: boolean; canHandOver?: boolean },
+  ) {
     return prisma.user.update({
       where: { id: userId },
       data: {
         name: input.name,
         email: input.email.toLowerCase(),
         ...(input.passwordHash ? { passwordHash: input.passwordHash } : {}),
+        ...(input.isActive === undefined ? {} : { isActive: input.isActive }),
+        ...(input.canHandOver === undefined ? {} : { canHandOver: input.canHandOver }),
       },
       select: userPublicSelect,
     });

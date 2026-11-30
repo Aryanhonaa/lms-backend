@@ -116,6 +116,22 @@ export function parseIsoDate(value: string): { year: number; month: number; day:
   return { year, month, day };
 }
 
+/** Date-only inputs are stored at noon in the zone so they do not read as 5:45 AM. */
+export function parseCivilDate(value: string | Date | null | undefined, timeZone: string): Date | null {
+  if (!value) {
+    return null;
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+  const trimmed = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return civilNoonInZone(trimmed, timeZone);
+  }
+  const date = new Date(trimmed);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 /** Midday in the zone, so the stored instant maps back to the same civil date. */
 export function civilNoonInZone(value: string, timeZone: string): Date | null {
   const parts = parseIsoDate(value);

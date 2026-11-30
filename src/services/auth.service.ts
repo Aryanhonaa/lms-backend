@@ -55,11 +55,19 @@ export const authService = {
       return;
     }
 
-    const session = await sessionRepository.findByTokenHash(hashSessionToken(token));
-    if (session?.userId) {
-      await appUsageService.closeOpenSession(session.userId);
+    try {
+      const session = await sessionRepository.findByTokenHash(hashSessionToken(token));
+      if (session?.userId) {
+        try {
+          await appUsageService.closeOpenSession(session.userId);
+        } catch {
+          // A usage-session close must not fail logout.
+        }
+      }
+      await sessionRepository.deleteByTokenHash(hashSessionToken(token));
+    } catch {
+      // Logout is idempotent: a missing or already-closed session still signs the user out.
     }
-    await sessionRepository.deleteByTokenHash(hashSessionToken(token));
   },
 
   async getUserForToken(token: string | undefined): Promise<AuthUser> {

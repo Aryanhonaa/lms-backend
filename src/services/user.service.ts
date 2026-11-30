@@ -1,5 +1,6 @@
 import { Prisma, Role } from "../generated/prisma";
-import { userRepository } from "../repositories/user.repository";
+import { prisma } from "../config/prisma";
+import { userPublicSelect, userRepository } from "../repositories/user.repository";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
 import { serializePublicUser } from "../utils/avatar-url";
@@ -7,6 +8,46 @@ import { hashPassword } from "../utils/password";
 import { canCreateRole, canDeleteRole, canEditRole } from "../utils/roles";
 import { isUuid, normalizeUuid } from "../validators/common";
 import type { CreateUserInput, UpdateUserInput } from "../validators/user.validators";
+
+function uniqueAccountConflict(error: Prisma.PrismaClientKnownRequestError): never {
+  const target = error.meta?.target;
+  const fields = Array.isArray(target) ? target.map(String) : typeof target === "string" ? [target] : [];
+  const joined = fields.join(" ").toLowerCase();
+  if (joined.includes("team") || (joined.includes("name") && !joined.includes("email"))) {
+    throw ApiError.conflict("A team with that name already exists.");
+  }
+  throw ApiError.conflict("An account with this email already exists.");
+}
+
+async function linkTeamLead(userId: string, teamName: string) {
+  try {
+    const existing = await prisma.team.findUnique({ where: { name: teamName } });
+    const owned = await prisma.team.findUnique({ where: { teamLeadId: userId } });
+    if (existing?.teamLeadId && existing.teamLeadId !== userId) {
+      throw ApiError.conflict("A team with that name already exists.");
+    }
+    if (existing && owned && existing.id !== owned.id) {
+      await prisma.team.update({ where: { id: owned.id }, data: { teamLeadId: null } });
+      await prisma.team.update({ where: { id: existing.id }, data: { teamLeadId: userId, isActive: true } });
+      return existing.name;
+    }
+    if (existing) {
+      await prisma.team.update({ where: { id: existing.id }, data: { teamLeadId: userId, isActive: true } });
+      return existing.name;
+    }
+    if (owned) {
+      const renamed = await prisma.team.update({ where: { id: owned.id }, data: { name: teamName } });
+      return renamed.name;
+    }
+    const created = await prisma.team.create({ data: { name: teamName, teamLeadId: userId } });
+    return created.name;
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      uniqueAccountConflict(error);
+    }
+    throw error;
+  }
+}
 
 export const userService = {
   async createAccount(actor: AuthUser, input: CreateUserInput) {
@@ -20,19 +61,41 @@ export const userService = {
     }
 
     const passwordHash = await hashPassword(input.password);
+    const teamName = input.role === Role.TEAM_LEAD ? input.teamName?.trim() ?? "" : "";
+    if (input.role === Role.TEAM_LEAD && !teamName) {
+      throw ApiError.badRequest("A team name is required for a Team Lead.");
+    }
 
     try {
-      return await serializePublicUser(
-        await userRepository.create({
-          name: input.name,
-          email: input.email,
-          passwordHash,
-          role: input.role,
-        }),
-      );
+      const created = await prisma.$transaction(async (tx) => {
+        const user = await tx.user.create({
+          data: {
+            name: input.name,
+            email: input.email.toLowerCase(),
+            passwordHash,
+            role: input.role,
+            canHandOver: input.role === Role.ADMIN,
+          },
+          select: userPublicSelect,
+        });
+        if (user.role === Role.TEAM_LEAD) {
+          const existing = await tx.team.findUnique({ where: { name: teamName } });
+          if (existing?.teamLeadId && existing.teamLeadId !== user.id) {
+            throw ApiError.conflict("A team with that name already exists.");
+          }
+          if (existing) {
+            await tx.team.update({ where: { id: existing.id }, data: { teamLeadId: user.id, isActive: true } });
+          } else {
+            await tx.team.create({ data: { name: teamName, teamLeadId: user.id } });
+          }
+        }
+        return user;
+      });
+      const saved = await serializePublicUser(created);
+      return teamName ? { ...saved, teamName } : saved;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-        throw ApiError.conflict("An account with this email already exists.");
+        uniqueAccountConflict(error);
       }
       throw error;
     }
@@ -116,18 +179,31 @@ export const userService = {
 
     const password = input.password?.trim();
     const passwordHash = password ? await hashPassword(password) : undefined;
+    const superAdmin = actor.role === Role.SUPER_ADMIN;
+
+    const teamName = target.role === Role.TEAM_LEAD ? input.teamName?.trim() ?? "" : "";
+    if (target.role === Role.TEAM_LEAD && !teamName) {
+      throw ApiError.badRequest("A team name is required for a Team Lead.");
+    }
 
     try {
-      return await serializePublicUser(
+      const saved = await serializePublicUser(
         await userRepository.updateAccount(userId, {
           name: input.name.trim(),
           email: normalizedEmail,
           passwordHash,
+          isActive: superAdmin ? input.isActive : undefined,
+          canHandOver: superAdmin && target.role === Role.ADMIN ? input.canHandOver : undefined,
         }),
       );
+      if (target.role === Role.TEAM_LEAD) {
+        const linked = await linkTeamLead(userId, teamName);
+        return { ...saved, teamName: linked };
+      }
+      return saved;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-        throw ApiError.conflict("An account with this email already exists.");
+        uniqueAccountConflict(error);
       }
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
         throw ApiError.notFound("User not found.");

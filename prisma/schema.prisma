@@ -13,6 +13,24 @@ enum Role {
   ADMIN
   TRAINER
   TRAINEE
+  TEAM_LEAD
+}
+
+enum HandoverStatus {
+  ACTIVE
+  REVOKED
+}
+
+enum HandoverAuditAction {
+  HANDOVER
+  REVOKE
+  REASSIGN
+}
+
+enum TeamLeadFeedbackStatus {
+  NEW
+  ACKNOWLEDGED
+  RESOLVED
 }
 
 enum ProgramStatus {
@@ -180,6 +198,25 @@ enum AnnouncementAudience {
   TRAINEES_SELECTED
 }
 
+enum TrainerAssignmentStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+}
+
+enum TrainerSubmissionType {
+  TEXT
+  FILE
+  LINK
+  ANY
+}
+
+enum TrainerSubmissionStatus {
+  SUBMITTED
+  RETURNED_FOR_CHANGES
+  GRADED
+}
+
 enum QuestionType {
   MULTIPLE_CHOICE
   WRITTEN
@@ -196,6 +233,16 @@ enum CertificateStatus {
   REVOKED
 }
 
+enum TraineeAuditType {
+  CALL
+  CHAT
+}
+
+enum TraineeAuditAttachmentKind {
+  RECORDING
+  SCREENSHOT
+}
+
 model User {
   id           String   @id @default(uuid()) @db.Uuid
   name         String
@@ -203,6 +250,8 @@ model User {
   passwordHash String
   role         Role
   isActive     Boolean  @default(true)
+  /// Admins may hand trainees to a Team Lead. Super Admin can always hand over.
+  canHandOver  Boolean  @default(true)
   avatarUrl    String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -234,6 +283,22 @@ model User {
   contentAttachments     ContentAttachment[]       @relation("ContentAttachmentUploader")
   gradedAttempts         AssessmentAttempt[]       @relation("AttemptGrader")
   quizAnswerReleases     QuizBatchAnswerRelease[]  @relation("QuizAnswerRevealer")
+  swotsAboutMe           TraineeSwot[]             @relation("SwotTrainee")
+  swotsAuthored          TraineeSwot[]             @relation("SwotAuthor")
+  trainerAssignmentsCreated TrainerAssignment[]    @relation("TrainerAssignmentAuthor")
+  trainerAssignmentTargets  TrainerAssignmentTarget[]
+  trainerAssignmentWork     TrainerAssignmentSubmission[] @relation("TrainerAssignmentTrainee")
+  trainerAssignmentGrades   TrainerAssignmentSubmission[] @relation("TrainerAssignmentGrader")
+  auditsAboutMe             TraineeAudit[]             @relation("AuditTrainee")
+  auditsAuthored            TraineeAudit[]             @relation("AuditTrainer")
+  handoversAsTrainee        TraineeHandover[]          @relation("HandoverTrainee")
+  handoversAsTeamLead       TraineeHandover[]          @relation("HandoverTeamLead")
+  handoversCreated          TraineeHandover[]          @relation("HandoverActor")
+  handoversRevoked          TraineeHandover[]          @relation("HandoverRevoker")
+  teamLeadFeedback          CourseFeedbackFromTeamLead[] @relation("TeamLeadFeedbackAuthor")
+  teamLeadFeedbackReplies   CourseFeedbackFromTeamLead[] @relation("TeamLeadFeedbackReply")
+  userNotices               UserNotice[]
+  ledTeam                   Team?                      @relation("TeamLeadTeam")
 
   @@index([role])
   @@index([isActive])
@@ -311,6 +376,8 @@ model Program {
   announcements      Announcement[]
   certificates       Certificate[]
   calendarActivities CalendarActivity[]
+  trainerAssignments TrainerAssignment[]
+  teamLeadFeedback   CourseFeedbackFromTeamLead[]
 
   @@index([status])
   @@index([trainingMode])
@@ -411,6 +478,10 @@ model ProgramBatch {
   trainers         BatchTrainer[]
   calendarActivities CalendarActivity[]
   quizAnswerReleases QuizBatchAnswerRelease[]
+  swots              TraineeSwot[]
+  trainerAssignments TrainerAssignment[]
+  audits             TraineeAudit[]
+  handovers          TraineeHandover[]
 
   @@unique([programId, name])
   @@index([programId])
@@ -440,11 +511,13 @@ model Team {
   name           String          @unique
   lineOfBusiness LineOfBusiness?
   supervisorName String          @default("")
+  teamLeadId     String?         @unique @db.Uuid
   isActive       Boolean         @default(true)
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
   enrollments Enrollment[]
+  teamLead    User?        @relation("TeamLeadTeam", fields: [teamLeadId], references: [id], onDelete: SetNull)
 }
 
 model Holiday {
@@ -555,6 +628,7 @@ model Lesson {
 
   day         Day                 @relation(fields: [dayId], references: [id], onDelete: Cascade)
   attachments ContentAttachment[]
+  teamLeadFeedback CourseFeedbackFromTeamLead[]
 
   @@unique([dayId, sortOrder])
   @@index([dayId])
@@ -710,6 +784,7 @@ model Quiz {
   attempts           AssessmentAttempt[]
   interventionFlags  InterventionFlag[]
   batchAnswerReleases QuizBatchAnswerRelease[]
+  teamLeadFeedback    CourseFeedbackFromTeamLead[]
 
   @@index([dayId])
   @@index([weekId])
@@ -990,6 +1065,71 @@ model TraineeAchievement {
   @@index([enrollmentId])
 }
 
+/// One saved SWOT version. A new row is created on every Save.
+model TraineeSwot {
+  id                String   @id @default(uuid()) @db.Uuid
+  traineeId         String   @db.Uuid
+  batchId           String   @db.Uuid
+  authorId          String   @db.Uuid
+  strengths         String   @default("")
+  weaknesses        String   @default("")
+  opportunities     String   @default("")
+  threats           String   @default("")
+  notes             String   @default("")
+  sharedWithTrainee Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  trainee User         @relation("SwotTrainee", fields: [traineeId], references: [id], onDelete: Cascade)
+  batch   ProgramBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  author  User         @relation("SwotAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([traineeId, batchId, createdAt])
+}
+
+/// Call / Chat quality audit recorded by a trainer for a trainee in a batch.
+model TraineeAudit {
+  id                  String            @id @default(uuid()) @db.Uuid
+  traineeId           String            @db.Uuid
+  batchId             String            @db.Uuid
+  trainerId           String            @db.Uuid
+  auditType           TraineeAuditType
+  auditDate           DateTime          @db.Date
+  callDurationSeconds Int?
+  score               Decimal           @db.Decimal(6, 2)
+  maxScore            Decimal           @default(100) @db.Decimal(6, 2)
+  feedback            String
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+  deletedAt           DateTime?
+
+  trainee     User                     @relation("AuditTrainee", fields: [traineeId], references: [id], onDelete: Cascade)
+  batch       ProgramBatch             @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  trainer     User                     @relation("AuditTrainer", fields: [trainerId], references: [id], onDelete: Restrict)
+  attachments TraineeAuditAttachment[]
+
+  @@index([traineeId, batchId, auditDate])
+  @@index([batchId])
+  @@index([trainerId])
+  @@index([deletedAt])
+}
+
+model TraineeAuditAttachment {
+  id           String                      @id @default(uuid()) @db.Uuid
+  auditId      String                      @db.Uuid
+  kind         TraineeAuditAttachmentKind
+  fileKey      String                      @unique
+  fileName     String
+  mimeType     String
+  sizeBytes    Int
+  storageProvider String                   @default("local")
+  uploadedAt   DateTime                    @default(now())
+
+  audit TraineeAudit @relation(fields: [auditId], references: [id], onDelete: Cascade)
+
+  @@index([auditId])
+}
+
 model Feedback {
   id                String                    @id @default(uuid()) @db.Uuid
   authorUserId      String                    @db.Uuid
@@ -1095,4 +1235,167 @@ model Certificate {
   @@index([programId, status])
   @@index([status])
   @@index([trainerUserId])
+}
+
+/// Assignment a trainer gives outside the course builder.
+model TrainerAssignment {
+  id                String                  @id @default(uuid()) @db.Uuid
+  title             String
+  instructions      String                  @default("")
+  batchId           String                  @db.Uuid
+  programId         String?                 @db.Uuid
+  createdById       String                  @db.Uuid
+  dueAt             DateTime?
+  maxMarks          Int?
+  allowLate         Boolean                 @default(true)
+  includeFuture     Boolean                 @default(false)
+  submissionType    TrainerSubmissionType   @default(ANY)
+  attachments       Json                    @default("[]")
+  status            TrainerAssignmentStatus @default(DRAFT)
+  dueReminderSentAt DateTime?
+  digestAnnouncementId String?              @db.Uuid
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  batch       ProgramBatch                  @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  program     Program?                      @relation(fields: [programId], references: [id], onDelete: SetNull)
+  createdBy   User                          @relation("TrainerAssignmentAuthor", fields: [createdById], references: [id], onDelete: Restrict)
+  targets     TrainerAssignmentTarget[]
+  submissions TrainerAssignmentSubmission[]
+
+  @@index([batchId])
+  @@index([programId])
+  @@index([createdById])
+  @@index([dueAt])
+  @@index([status])
+}
+
+model TrainerAssignmentTarget {
+  id           String   @id @default(uuid()) @db.Uuid
+  assignmentId String   @db.Uuid
+  traineeId    String   @db.Uuid
+  createdAt    DateTime @default(now())
+
+  assignment TrainerAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  trainee    User              @relation(fields: [traineeId], references: [id], onDelete: Cascade)
+
+  @@unique([assignmentId, traineeId])
+  @@index([traineeId])
+  @@index([assignmentId])
+}
+
+model TrainerAssignmentSubmission {
+  id           String                  @id @default(uuid()) @db.Uuid
+  assignmentId String                  @db.Uuid
+  traineeId    String                  @db.Uuid
+  text         String                  @default("")
+  fileUrls     String[]                @default([])
+  linkUrl      String                  @default("")
+  submittedAt  DateTime                @default(now())
+  isLate       Boolean                 @default(false)
+  status       TrainerSubmissionStatus @default(SUBMITTED)
+  marks        Int?
+  feedback     String                  @default("")
+  gradedById   String?                 @db.Uuid
+  gradedAt     DateTime?
+  versions     Json                    @default("[]")
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+
+  assignment TrainerAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  trainee    User              @relation("TrainerAssignmentTrainee", fields: [traineeId], references: [id], onDelete: Cascade)
+  gradedBy   User?             @relation("TrainerAssignmentGrader", fields: [gradedById], references: [id], onDelete: SetNull)
+
+  @@unique([assignmentId, traineeId])
+  @@index([traineeId])
+  @@index([assignmentId, status])
+  @@index([status])
+}
+
+/// Access grant after training. Does not change enrollments, grades, or progress.
+model TraineeHandover {
+  id             String         @id @default(uuid()) @db.Uuid
+  traineeId      String         @db.Uuid
+  batchId        String         @db.Uuid
+  teamLeadId     String         @db.Uuid
+  handedOverById String         @db.Uuid
+  handedOverAt   DateTime       @default(now())
+  notes          String         @default("")
+  status         HandoverStatus @default(ACTIVE)
+  revokedAt      DateTime?
+  revokedById    String?        @db.Uuid
+  overrideReason String         @default("")
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  trainee      User         @relation("HandoverTrainee", fields: [traineeId], references: [id], onDelete: Restrict)
+  batch        ProgramBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  teamLead     User         @relation("HandoverTeamLead", fields: [teamLeadId], references: [id], onDelete: Restrict)
+  handedOverBy User         @relation("HandoverActor", fields: [handedOverById], references: [id], onDelete: Restrict)
+  revokedBy    User?        @relation("HandoverRevoker", fields: [revokedById], references: [id], onDelete: SetNull)
+
+  @@index([teamLeadId, status])
+  @@index([traineeId, batchId, status])
+  @@index([batchId, status])
+  @@index([handedOverById])
+}
+
+model HandoverAuditLog {
+  id                 String              @id @default(uuid()) @db.Uuid
+  action             HandoverAuditAction
+  actorId            String              @db.Uuid
+  traineeId          String              @db.Uuid
+  batchId            String              @db.Uuid
+  teamLeadId         String?             @db.Uuid
+  previousTeamLeadId String?             @db.Uuid
+  notes              String              @default("")
+  reason             String              @default("")
+  createdAt          DateTime            @default(now())
+
+  @@index([traineeId, createdAt])
+  @@index([batchId, createdAt])
+  @@index([actorId])
+}
+
+model CourseFeedbackFromTeamLead {
+  id          String                 @id @default(uuid()) @db.Uuid
+  courseId    String                 @db.Uuid
+  lessonId    String?                @db.Uuid
+  quizId      String?                @db.Uuid
+  authorId    String                 @db.Uuid
+  rating      Int?
+  comment     String
+  status      TeamLeadFeedbackStatus @default(NEW)
+  reply       String                 @default("")
+  repliedById String?                @db.Uuid
+  repliedAt   DateTime?
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
+
+  course    Program @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  lesson    Lesson? @relation(fields: [lessonId], references: [id], onDelete: SetNull)
+  quiz      Quiz?   @relation(fields: [quizId], references: [id], onDelete: SetNull)
+  author    User    @relation("TeamLeadFeedbackAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+  repliedBy User?   @relation("TeamLeadFeedbackReply", fields: [repliedById], references: [id], onDelete: SetNull)
+
+  @@index([courseId, status])
+  @@index([authorId, createdAt])
+  @@index([lessonId])
+  @@index([quizId])
+}
+
+model UserNotice {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  title        String
+  body         String    @default("")
+  href         String    @default("")
+  batchName    String?
+  programTitle String?
+  readAt       DateTime?
+  createdAt    DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
 }

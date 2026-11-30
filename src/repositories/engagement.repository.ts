@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AchievementKey, type FeedbackModerationStatus } from "../generated/prisma";
+import { AchievementKey, Prisma, type FeedbackModerationStatus } from "../generated/prisma";
 import { prisma } from "../config/prisma";
 
 const catalog: Array<{ key: AchievementKey; title: string; description: string }> = [
@@ -65,17 +65,26 @@ export const achievementRepository = {
       return null;
     }
 
-    return prisma.traineeAchievement.upsert({
-      where: {
-        userId_achievementId: { userId, achievementId: achievement.id },
-      },
-      create: {
-        userId,
-        achievementId: achievement.id,
-        enrollmentId: enrollmentId ?? null,
-      },
-      update: {},
-    });
+    try {
+      return await prisma.traineeAchievement.upsert({
+        where: {
+          userId_achievementId: { userId, achievementId: achievement.id },
+        },
+        create: {
+          userId,
+          achievementId: achievement.id,
+          enrollmentId: enrollmentId ?? null,
+        },
+        update: {},
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        return prisma.traineeAchievement.findUnique({
+          where: { userId_achievementId: { userId, achievementId: achievement.id } },
+        });
+      }
+      throw error;
+    }
   },
 };
 

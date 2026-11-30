@@ -14,11 +14,13 @@ export const assessmentController = {
   },
 
   async getForTrainee(req: Request, res: Response) {
-    sendSuccess(res, await assessmentService.getForTrainee(req.user!, routeParam(req, "id")));
+    sendSuccess(res, await assessmentService.getForTrainee(req.user!, routeParam(req, "id"), queryString(req, "batchId")));
   },
 
   async startAttempt(req: Request, res: Response) {
-    const result = await assessmentService.startAttempt(req.user!, routeParam(req, "id"));
+    const batchId =
+      typeof req.body?.batchId === "string" ? req.body.batchId : queryString(req, "batchId");
+    const result = await assessmentService.startAttempt(req.user!, routeParam(req, "id"), batchId);
     sendSuccess(res, { attempt: result.attempt }, result.created ? 201 : 200);
   },
 

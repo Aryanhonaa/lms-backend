@@ -2,6 +2,7 @@ import { CourseOutcome, EnrollmentStatus } from "../generated/prisma";
 import { env } from "../config/env";
 import { prisma } from "../config/prisma";
 import { batchService } from "./batch.service";
+import { handoverService } from "./handover.service";
 import { enrollmentActivity, enrollmentActivityCount } from "./enrollment-activity";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
@@ -132,12 +133,18 @@ export const enrollmentLifecycleService = {
   async handover(
     user: AuthUser,
     batchId: string,
-    input: { enrollmentIds: string[]; teamId: string; date?: string },
+    input: { enrollmentIds: string[]; teamId: string; date?: string; overrideReason?: string },
   ) {
     await batchService.requireBatchManage(user, batchId);
-    const team = await prisma.team.findUnique({ where: { id: input.teamId } });
+    const team = await prisma.team.findUnique({
+      where: { id: input.teamId },
+      include: { teamLead: { select: { id: true, role: true, isActive: true } } },
+    });
     if (!team || !team.isActive) {
       throw ApiError.badRequest("Choose an active team.");
+    }
+    if (!team.teamLead || team.teamLead.role !== "TEAM_LEAD" || !team.teamLead.isActive) {
+      throw ApiError.badRequest("This team has no active Team Lead. Create the Team Lead with a team name first.");
     }
     const handedOverAt = civilDate(input.date, "handover date");
     assertNotFuture(handedOverAt, "Handover date");
@@ -147,22 +154,41 @@ export const enrollmentLifecycleService = {
       include: { certificate: { select: { status: true } } },
     });
     const { familyFullyPassed } = await import("./batch-family.service");
+    const overrideReason = input.overrideReason?.trim() ?? "";
+    const superAdmin = user.role === "SUPER_ADMIN";
     const eligible = [];
     for (const row of rows) {
       if (isExitedEnrollment(row.status)) {
         continue;
       }
-      if (await familyFullyPassed(row.userId, row.batchId)) {
+      const passed = await familyFullyPassed(row.userId, row.batchId);
+      if (passed) {
+        eligible.push(row);
+        continue;
+      }
+      if (superAdmin && overrideReason.length >= 8) {
         eligible.push(row);
       }
     }
     if (eligible.length === 0) {
-      throw ApiError.badRequest("Hand over only after the trainee completes every course in this batch.");
+      throw ApiError.badRequest(
+        superAdmin
+          ? "Add an override reason of at least 8 characters to hand over a trainee who has not completed every course."
+          : "Hand over only after the trainee completes every course in this batch.",
+      );
     }
     await prisma.enrollment.updateMany({
       where: { id: { in: eligible.map((row) => row.id) } },
       data: { handedOverAt, teamId: team.id },
     });
+    if (team.teamLead && team.teamLead.role === "TEAM_LEAD" && team.teamLead.isActive) {
+      await handoverService.deliverWithTeam(user, {
+        traineeIds: [...new Set(eligible.map((row) => row.userId))],
+        batchId,
+        teamLeadId: team.teamLead.id,
+        overrideReason,
+      });
+    }
     return {
       handedOver: eligible.length,
       skipped: input.enrollmentIds.length - eligible.length,
@@ -175,6 +201,7 @@ export const enrollmentLifecycleService = {
       where: { id: enrollment.id },
       data: { handedOverAt: null, teamId: null },
     });
+    await handoverService.revokeAccessForBatch(user, enrollment.userId, enrollment.batchId);
     return { updated: true };
   },
 };

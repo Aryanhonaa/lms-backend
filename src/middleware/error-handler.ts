@@ -6,6 +6,34 @@ import type { ApiErrorResponse } from "../types/api";
 import { ApiError } from "../utils/api-error";
 import { logger } from "../utils/logger";
 
+function isTransientDbError(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    // P2024: timed out fetching a new connection from the pool
+    // P1017: server closed the connection
+    return error.code === "P2024" || error.code === "P1017";
+  }
+  if (error instanceof Prisma.PrismaClientInitializationError) {
+    return true;
+  }
+  if (error instanceof Prisma.PrismaClientRustPanicError) {
+    return true;
+  }
+  if (error instanceof Error) {
+    const message = error.message.toLowerCase();
+    return (
+      message.includes("can't reach database") ||
+      message.includes("connection pool") ||
+      message.includes("timed out fetching a new connection") ||
+      message.includes("connection terminated") ||
+      message.includes("econnrefused") ||
+      message.includes("econnreset") ||
+      message.includes("etimedout") ||
+      message.includes("server has closed the connection")
+    );
+  }
+  return false;
+}
+
 function toApiError(error: unknown): ApiError {
   if (error instanceof ApiError) {
     return error;
@@ -30,10 +58,14 @@ function toApiError(error: unknown): ApiError {
     if (error.code === "P2021") {
       return new ApiError(503, "Database schema is missing tables. Run migrations, then seed.", "DATABASE_SCHEMA");
     }
+
+    if (error.code === "P2024" || error.code === "P1017") {
+      return new ApiError(503, "Database is busy. Please try again.", "DATABASE_BUSY");
+    }
   }
 
-  if (error instanceof Prisma.PrismaClientInitializationError) {
-    return new ApiError(503, "Database unavailable", "DATABASE_UNAVAILABLE");
+  if (isTransientDbError(error)) {
+    return new ApiError(503, "Database unavailable. Please try again.", "DATABASE_UNAVAILABLE");
   }
 
   if (error instanceof SyntaxError) {
@@ -55,11 +87,17 @@ export function errorHandler(
     logger.error(apiError.message, env.isProduction ? undefined : error);
   }
 
+  const fields =
+    apiError.details && typeof apiError.details === "object" && !Array.isArray(apiError.details)
+      ? (apiError.details as Record<string, string>)
+      : undefined;
+
   const body: ApiErrorResponse = {
     success: false,
     error: {
       message: apiError.message,
       code: apiError.code,
+      ...(fields ? { fields } : {}),
     },
   };
 

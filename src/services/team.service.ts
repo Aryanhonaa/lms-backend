@@ -15,6 +15,7 @@ function toTeam(row: {
   lineOfBusiness: LineOfBusiness | null;
   supervisorName: string;
   isActive: boolean;
+  teamLead?: { id: string; name: string; email: string } | null;
   _count?: { enrollments: number };
 }) {
   return {
@@ -24,6 +25,7 @@ function toTeam(row: {
     supervisorName: row.supervisorName,
     isActive: row.isActive,
     memberCount: row._count?.enrollments ?? 0,
+    teamLead: row.teamLead ?? null,
   };
 }
 
@@ -37,7 +39,10 @@ function rethrowDuplicate(error: unknown): never {
 export const teamService = {
   async list() {
     const rows = await prisma.team.findMany({
-      include: { _count: { select: { enrollments: true } } },
+      include: {
+        _count: { select: { enrollments: true } },
+        teamLead: { select: { id: true, name: true, email: true } },
+      },
       orderBy: [{ isActive: "desc" }, { name: "asc" }],
     });
     return { teams: rows.map(toTeam) };

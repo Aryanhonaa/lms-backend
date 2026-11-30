@@ -219,6 +219,21 @@ function trainerRef(batch: TrackerBatchRow, role: BatchTrainerRole) {
   return user ? { id: user.id, name: user.name, email: user.email } : null;
 }
 
+async function activeTeamLeadHandovers(batchIds: string[]) {
+  const map = new Map<string, { id: string; teamLeadName: string }>();
+  if (batchIds.length === 0) {
+    return map;
+  }
+  const rows = await prisma.traineeHandover.findMany({
+    where: { status: "ACTIVE", batchId: { in: batchIds } },
+    select: { id: true, batchId: true, traineeId: true, teamLead: { select: { name: true } } },
+  });
+  for (const row of rows) {
+    map.set(`${row.batchId}:${row.traineeId}`, { id: row.id, teamLeadName: row.teamLead.name });
+  }
+  return map;
+}
+
 function linkedEnrollmentFor(batch: TrackerBatchRow, userId: string) {
   return batch.linkedBatches.map((linked) => linked.enrollments.find((item) => item.userId === userId));
 }
@@ -233,7 +248,12 @@ function familyCertificate(
   return certs.find((row) => row.status === "VALID") ?? certs[0] ?? null;
 }
 
-function buildBatch(batch: TrackerBatchRow, calendar: WorkCalendar, todayYmd: string) {
+function buildBatch(
+  batch: TrackerBatchRow,
+  calendar: WorkCalendar,
+  todayYmd: string,
+  handedOverKeys: Map<string, { id: string; teamLeadName: string }>,
+) {
   const startYmd = ymd(batch.startDate);
   const funnelBatch = { startYmd, actualCompletionYmd: ymd(batch.actualCompletionDate) };
   const day = trainingDay(funnelBatch, todayYmd, calendar);
@@ -245,13 +265,17 @@ function buildBatch(batch: TrackerBatchRow, calendar: WorkCalendar, todayYmd: st
     const classified = classifyTrainee(
       {
         status: row.status,
-        joinedYmd: ymd(row.joinedAt) ?? todayYmd,
+        joinedYmd: (() => {
+          const joined = ymd(row.joinedAt) ?? todayYmd;
+          return startYmd && joined < startYmd ? startYmd : joined;
+        })(),
         exitedYmd: ymd(row.exitedAt),
         courseOutcome: familyOutcome,
         progress: Number(row.overallProgress),
         finalExamAttempted: Boolean(exam),
         certificateStatus: familyCert?.status ?? null,
         handedOver: Boolean(row.handedOverAt),
+        teamLeadHandover: handedOverKeys.has(`${batch.id}:${row.userId}`),
       },
       funnelBatch,
       calendar,
@@ -296,6 +320,8 @@ function buildBatch(batch: TrackerBatchRow, calendar: WorkCalendar, todayYmd: st
         evaluation: milestoneDate(EVALUATION_DAY),
         exam: milestoneDate(TRAINING_WORKING_DAYS),
       },
+      rosterCount: trainees.length,
+      upcomingCount: trainees.filter((item) => !item.classified.countsNow).length,
       funnel,
     },
     trainees,
@@ -342,8 +368,9 @@ export const batchTrackerService = {
       filterOptions(user),
     ]);
     const todayYmd = zonedYmd(new Date(), env.timezone);
+    const handedOverKeys = await activeTeamLeadHandovers(batches.map((batch) => batch.id));
     const rows = batches
-      .map((batch) => buildBatch(batch, calendar, todayYmd).summary)
+      .map((batch) => buildBatch(batch, calendar, todayYmd, handedOverKeys).summary)
       .filter((row) => !filters.status || row.status === filters.status);
 
     return {
@@ -368,7 +395,8 @@ export const batchTrackerService = {
       throw ApiError.notFound("Batch not found");
     }
     const todayYmd = zonedYmd(new Date(), env.timezone);
-    const built = buildBatch(batch, calendar, todayYmd);
+    const handedOverKeys = await activeTeamLeadHandovers([batch.id]);
+    const built = buildBatch(batch, calendar, todayYmd, handedOverKeys);
 
     return {
       today: todayYmd,
@@ -430,7 +458,11 @@ export const batchTrackerService = {
           status: row.status,
           stage: classified.stage,
           attrition: classified.attrition,
-          joinedAt: ymd(row.joinedAt),
+          joinedAt: (() => {
+            const start = ymd(batch.startDate);
+            const joined = ymd(row.joinedAt);
+            return start && joined && joined < start ? start : joined;
+          })(),
           joinDay: classified.joinDay,
           joinedLate: classified.joinedLate,
           progress: Number(row.overallProgress),
@@ -448,6 +480,7 @@ export const batchTrackerService = {
               }
             : null,
           handedOverAt: ymd(row.handedOverAt),
+          teamLeadHandover: handedOverKeys.get(`${batch.id}:${row.userId}`) ?? null,
           team: row.team,
           exitedAt: ymd(row.exitedAt),
           exitDay: classified.exitDay,

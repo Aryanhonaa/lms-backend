@@ -247,6 +247,8 @@ export const enrollmentService = {
       throw ApiError.badRequest("Select at least one trainee.");
     }
 
+    const joinedAtClamped =
+      batch.startDate && (!joinedAt || joinedAt < batch.startDate) ? batch.startDate : joinedAt;
     let remaining = batch.capacity - (await enrollmentRepository.countActiveForBatch(batch.id));
     const enrolled: Array<{ userId: string; name: string }> = [];
     const alreadyEnrolled: Array<{ userId: string; name: string }> = [];
@@ -276,14 +278,14 @@ export const enrollmentService = {
 
       try {
         if (existing) {
-          await enrollmentRepository.reactivate(existing.id, user.id, joinedAt);
+          await enrollmentRepository.reactivate(existing.id, user.id, joinedAtClamped);
         } else {
           await enrollmentRepository.create({
             programId,
             userId: traineeId,
             enrolledByUserId: user.id,
             batchId: batch.id,
-            ...(joinedAt ? { joinedAt } : {}),
+            ...(joinedAtClamped ? { joinedAt: joinedAtClamped } : {}),
           });
         }
         remaining -= 1;

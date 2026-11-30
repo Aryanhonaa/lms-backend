@@ -1,4 +1,5 @@
 import { QuestionType, QuizKind, type Prisma } from "../generated/prisma";
+import { env } from "../config/env";
 import { prisma } from "../config/prisma";
 import { curriculumRepository } from "../repositories/curriculum.repository";
 import { fileStorage } from "../storage";
@@ -6,6 +7,7 @@ import { collectStorageKeys, deleteStorageObjectIfUnreferenced, purgeStorageKeys
 import { programService } from "./program.service";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
+import { parseCivilDate } from "../utils/timezone";
 
 type StoredFileInput = {
   fileKey?: string | null;
@@ -90,11 +92,7 @@ function quizRevealData(
 }
 
 function parseDate(value: string | Date | null | undefined): Date | null {
-  if (!value) {
-    return null;
-  }
-
-  return value instanceof Date ? value : new Date(value);
+  return parseCivilDate(value, env.timezone);
 }
 
 const LINKABLE_ITEM_TYPES = ["LESSON", "VIDEO", "RESOURCE", "REEL"] as const;

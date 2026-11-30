@@ -31,7 +31,7 @@ const MIME_BY_EXT: Record<string, string[]> = {
   md: ["text/markdown", "text/plain"],
   csv: ["text/csv", "application/vnd.ms-excel"],
   mp4: ["video/mp4"],
-  webm: ["video/webm"],
+  webm: ["video/webm", "audio/webm"],
   mov: ["video/quicktime"],
   mp3: ["audio/mpeg", "audio/mp3"],
   wav: ["audio/wav", "audio/x-wav", "audio/wave"],
@@ -42,7 +42,7 @@ const MIME_BY_EXT: Record<string, string[]> = {
 const PURPOSE_EXTENSIONS: Record<UploadPurpose, string[]> = {
   VIDEO: ["mp4", "webm", "mov"],
   REEL: ["mp4", "webm", "mov"],
-  CALL_RECORDING: ["mp3", "wav", "m4a", "ogg"],
+  CALL_RECORDING: ["mp3", "wav", "m4a", "ogg", "webm"],
   RESOURCE: ["pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "png", "jpg", "jpeg", "webp", "gif", "txt", "md", "csv", "zip"],
   LESSON_ATTACHMENT: ["pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "png", "jpg", "jpeg", "webp", "gif", "txt", "md", "csv"],
   ASSIGNMENT_ATTACHMENT: ["pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "png", "jpg", "jpeg", "webp", "gif", "txt", "md", "csv", "zip"],

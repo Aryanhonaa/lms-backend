@@ -9,7 +9,7 @@ import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
 import { buildBatchCode } from "../utils/batch-code";
 import { isProgramReviewer } from "../utils/roles";
-import { zonedYmd } from "../utils/timezone";
+import { parseCivilDate, zonedYmd } from "../utils/timezone";
 import { TRAINING_WORKING_DAYS, addWorkingDays, skippedDays } from "../utils/working-days";
 import { orderedBatchCourses } from "../utils/course-sequence";
 
@@ -33,10 +33,7 @@ type BatchInput = {
 };
 
 function parseDate(value: string | Date | null | undefined): Date | null {
-  if (!value) {
-    return null;
-  }
-  return value instanceof Date ? value : new Date(value);
+  return parseCivilDate(value, env.timezone);
 }
 
 function ymd(date: Date): string {
@@ -460,8 +457,32 @@ export const batchService = {
   async previewCode(input: { startDate?: string; batchNumber?: number; month?: number; year?: number }) {
     const startDate = parseDate(input.startDate);
     const parts = await resolveCodeParts(input, startDate);
+    const explicitNumber =
+      input.batchNumber != null && Number.isInteger(input.batchNumber) && input.batchNumber > 0
+        ? input.batchNumber
+        : null;
+    const taken =
+      explicitNumber != null
+        ? await prisma.programBatch.findFirst({
+            where: { code: parts.code },
+            select: { id: true },
+          })
+        : null;
+    const available = !taken;
+    const suggestedBatchNumber = available
+      ? parts.batchNumber
+      : await programBatchRepository.nextBatchNumber(parts.month, parts.year);
+    const suggestedCode = available ? parts.code : buildBatchCode(parts.month, parts.year, suggestedBatchNumber);
+
     if (!startDate) {
-      return { ...parts, targetCompletionDate: null, skipped: null };
+      return {
+        ...parts,
+        available,
+        suggestedBatchNumber,
+        suggestedCode,
+        targetCompletionDate: null,
+        skipped: null,
+      };
     }
     const calendar = await workCalendarService.load();
     const startYmd = ymd(startDate);
@@ -474,6 +495,9 @@ export const batchService = {
     });
     return {
       ...parts,
+      available,
+      suggestedBatchNumber,
+      suggestedCode,
       targetCompletionDate: target,
       skipped: {
         weeklyOff: skipped.weeklyOff,
@@ -541,56 +565,50 @@ export const batchService = {
 
     try {
       let created;
-      try {
-        created = await programBatchRepository.create({
-          programId,
-          name,
-          description: input.description?.trim() ?? "",
-          capacity,
-          startDate,
-          endDate,
-          createdByUserId: user.id,
-          sortOrder: Math.max(0, orderedProgramIds.indexOf(programId)),
-          ...(codeParts
-            ? {
-                code: codeParts.code,
-                month: codeParts.month,
-                year: codeParts.year,
-                batchNumber: codeParts.batchNumber,
-                lineOfBusiness: input.lineOfBusiness,
-              }
-            : {}),
-        });
-      } catch (error) {
-        // Auto-assigned codes can race; bump once when the caller did not pin a batch number.
-        if (tracked && !explicitBatchNumber && isUniqueViolation(error)) {
-          const fields = uniqueTargetFields(error);
-          if (fields.some((field) => field.includes("code"))) {
-            codeParts = await resolveCodeParts({ ...input, batchNumber: undefined }, startDate);
-            if (!requestedName) {
-              name = await uniqueNameForProgram(programId, codeParts.code);
-            }
-            created = await programBatchRepository.create({
-              programId,
-              name,
-              description: input.description?.trim() ?? "",
-              capacity,
-              startDate,
-              endDate,
-              createdByUserId: user.id,
-              sortOrder: Math.max(0, orderedProgramIds.indexOf(programId)),
-              code: codeParts.code,
-              month: codeParts.month,
-              year: codeParts.year,
-              batchNumber: codeParts.batchNumber,
-              lineOfBusiness: input.lineOfBusiness,
-            });
-          } else {
-            throw error;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        if (attempt > 0) {
+          if (!tracked || explicitBatchNumber) {
+            break;
           }
-        } else {
+          codeParts = await resolveCodeParts({ ...input, batchNumber: undefined }, startDate);
+          if (!requestedName && codeParts) {
+            name = await uniqueNameForProgram(programId, codeParts.code);
+          }
+        }
+        try {
+          created = await programBatchRepository.create({
+            programId,
+            name,
+            description: input.description?.trim() ?? "",
+            capacity,
+            startDate,
+            endDate,
+            createdByUserId: user.id,
+            sortOrder: Math.max(0, orderedProgramIds.indexOf(programId)),
+            ...(codeParts
+              ? {
+                  code: codeParts.code,
+                  month: codeParts.month,
+                  year: codeParts.year,
+                  batchNumber: codeParts.batchNumber,
+                  lineOfBusiness: input.lineOfBusiness,
+                }
+              : {}),
+          });
+          break;
+        } catch (error) {
+          const fields = isUniqueViolation(error) ? uniqueTargetFields(error) : [];
+          const codeClash =
+            isUniqueViolation(error) &&
+            (fields.length === 0 || fields.some((field) => field.toLowerCase().includes("code")));
+          if (tracked && !explicitBatchNumber && codeClash && attempt < 4) {
+            continue;
+          }
           throw error;
         }
+      }
+      if (!created) {
+        throw ApiError.conflict("Could not assign a unique batch code. Try again.");
       }
       const teamInput: BatchInput = {
         ...input,

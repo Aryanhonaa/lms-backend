@@ -20,6 +20,7 @@ export const handoverSchema = z.object({
   enrollmentIds: z.array(z.string().uuid()).min(1).max(100),
   teamId: z.string().uuid(),
   date: z.iso.date().optional(),
+  overrideReason: z.string().trim().max(500).optional(),
 });
 
 export const teamSchema = z.object({

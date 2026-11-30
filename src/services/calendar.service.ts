@@ -7,6 +7,7 @@ import { programService } from "./program.service";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
 import { ACTIVE_STATUS_FILTER } from "../utils/enrollment-status";
+import { givenAssignmentService } from "./given-assignment.service";
 
 export type CalendarEventType =
   | "SESSION"
@@ -71,7 +72,10 @@ function examDate(input: {
   return null;
 }
 
-async function eventsForPrograms(programIds: string[], traineeUserId?: string): Promise<CalendarEvent[]> {
+async function eventsForPrograms(
+  programIds: string[],
+  options: { traineeUserId?: string; batchIds?: string[] } = {},
+): Promise<CalendarEvent[]> {
   if (programIds.length === 0) {
     return [];
   }
@@ -194,8 +198,12 @@ async function eventsForPrograms(programIds: string[], traineeUserId?: string): 
     }
   }
 
+  // Only include batch start/end for the caller's batches (trainees must not see other batches).
   const batches = await prisma.programBatch.findMany({
-    where: { programId: { in: programIds } },
+    where: {
+      programId: { in: programIds },
+      ...(options.batchIds && options.batchIds.length > 0 ? { id: { in: options.batchIds } } : {}),
+    },
     select: {
       id: true,
       name: true,
@@ -216,9 +224,13 @@ async function eventsForPrograms(programIds: string[], traineeUserId?: string): 
     }
   }
 
-  if (traineeUserId) {
-    const enrollments = await enrollmentRepository.findByUser(traineeUserId);
-    const mine = enrollments.filter((row) => programIds.includes(row.programId));
+  if (options.traineeUserId) {
+    const enrollments = await enrollmentRepository.findByUser(options.traineeUserId);
+    const mine = enrollments.filter(
+      (row) =>
+        programIds.includes(row.programId) &&
+        (!options.batchIds || options.batchIds.length === 0 || options.batchIds.includes(row.batchId)),
+    );
     const requirements = await prisma.individualRequirement.findMany({
       where: { enrollmentId: { in: mine.map((row) => row.id) }, deadline: { not: null } },
       include: { enrollment: { include: { program: { select: { id: true, title: true } } } } },
@@ -266,6 +278,11 @@ async function activityEventsForPrograms(
     return [];
   }
 
+  // Trainee calendars must be scoped to their enrolled batches — never leak other-batch activities.
+  if (options.traineeUserId && (!options.batchIds || options.batchIds.length === 0)) {
+    return [];
+  }
+
   const where: {
     programId: { in: string[] };
     batchId?: { in: string[] };
@@ -276,6 +293,7 @@ async function activityEventsForPrograms(
     where.batchId = { in: options.batchIds };
   }
   if (options.traineeUserId) {
+    // Batch-wide activity (null) for their batches, or activities assigned specifically to them.
     where.OR = [{ traineeUserId: options.traineeUserId }, { traineeUserId: null }];
   }
 
@@ -368,32 +386,34 @@ export const calendarService = {
     if (user.role === "TRAINEE") {
       await enrollmentService.ensureVisibleEnrollments(user.id);
       const enrollments = await enrollmentRepository.findByUser(user.id);
-      const programIds = enrollments
-        .filter((row) => row.program.status === "APPROVED" || row.program.status === "PUBLISHED")
-        .map((row) => row.programId);
       const enrollmentsForScope = enrollments.filter(
-        (row) => row.program.status === "APPROVED" || row.program.status === "PUBLISHED",
+        (row) =>
+          (row.program.status === "APPROVED" || row.program.status === "PUBLISHED") && Boolean(row.batchId),
       );
-      const [events, holidays, activities] = await Promise.all([
-        eventsForPrograms(programIds, user.id),
+      const programIds = [...new Set(enrollmentsForScope.map((row) => row.programId))];
+      const batchIds = [...new Set(enrollmentsForScope.map((row) => row.batchId))];
+      const [events, holidays, activities, given] = await Promise.all([
+        eventsForPrograms(programIds, { traineeUserId: user.id, batchIds }),
         holidayEvents(),
         activityEventsForPrograms(programIds, {
           traineeUserId: user.id,
-          batchIds: enrollmentsForScope.map((row) => row.batchId).filter(Boolean),
+          batchIds,
         }),
+        givenAssignmentService.calendarEvents(user),
       ]);
-      return { events: withHolidays([...events, ...activities], holidays) };
+      return { events: withHolidays([...events, ...activities, ...given], holidays) };
     }
 
     if (user.role === "SUPER_ADMIN" || user.role === "ADMIN") {
       const programs = await programRepository.findCatalog();
       const programIds = programs.map((row) => row.id);
-      const [events, holidays, activities] = await Promise.all([
+      const [events, holidays, activities, given] = await Promise.all([
         eventsForPrograms(programIds),
         holidayEvents(),
         activityEventsForPrograms(programIds),
+        givenAssignmentService.calendarEvents(user),
       ]);
-      return { events: withHolidays([...events, ...activities], holidays) };
+      return { events: withHolidays([...events, ...activities, ...given], holidays) };
     }
 
     if (user.role !== "TRAINER") {
@@ -401,12 +421,13 @@ export const calendarService = {
     }
 
     const programIds = await programService.listProgramIdsForTrainer(user.id);
-    const [events, holidays, filters, activities] = await Promise.all([
+    const [events, holidays, filters, activities, given] = await Promise.all([
       eventsForPrograms(programIds),
       holidayEvents(),
       filtersForPrograms(programIds),
       activityEventsForPrograms(programIds),
+      givenAssignmentService.calendarEvents(user),
     ]);
-    return { events: withHolidays([...events, ...activities], holidays), filters };
+    return { events: withHolidays([...events, ...activities, ...given], holidays), filters };
   },
 };

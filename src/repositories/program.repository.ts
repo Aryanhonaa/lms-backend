@@ -95,10 +95,19 @@ export const programRepository = {
   findByTrainerUserId(userId: string) {
     return prisma.program.findMany({
       where: {
-        trainers: {
-          some: { userId },
-        },
-        OR: [{ createdByUserId: userId }, { status: { not: ProgramStatus.DRAFT } }],
+        AND: [
+          {
+            OR: [
+              { trainers: { some: { userId } } },
+              { createdByUserId: userId },
+              { batches: { some: { createdByUserId: userId } } },
+              { batches: { some: { trainers: { some: { userId } } } } },
+              { batches: { some: { linkedFrom: { createdByUserId: userId } } } },
+              { batches: { some: { linkedFrom: { trainers: { some: { userId } } } } } },
+            ],
+          },
+          { OR: [{ createdByUserId: userId }, { status: { not: ProgramStatus.DRAFT } }] },
+        ],
       },
       include: programListInclude,
       orderBy: { createdAt: "desc" },

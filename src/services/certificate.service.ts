@@ -144,16 +144,6 @@ type AssignmentFamily = {
   missingAssigned: boolean;
 };
 
-async function familyAcademicsReady(family: AssignmentFamily): Promise<boolean> {
-  if (family.missingAssigned || !family.primaryEnrollmentId) {
-    return false;
-  }
-  const evaluations = await Promise.all(
-    family.assignedEnrollmentIds.map((id) => certificateEligibilityService.evaluate(id)),
-  );
-  return evaluations.every((row) => academicRequirementsMet(row.requirements));
-}
-
 async function loadAssignmentFamily(enrollmentId: string): Promise<AssignmentFamily> {
   const enrollment = await prisma.enrollment.findUnique({
     where: { id: enrollmentId },
@@ -284,19 +274,44 @@ export const certificateService = {
     await enrollmentService.ensureVisibleEnrollments(user.id);
     const enrollments = await enrollmentRepository.findByUser(user.id);
     const pendingReviews: PendingCourseReview[] = [];
+    const seenFamilies = new Set<string>();
     for (const enrollment of enrollments) {
       if (isExitedEnrollment(enrollment.status)) {
         continue;
       }
-      const issued = await this.issueIfEligible(enrollment.id);
-      if (issued) {
+      const familyKey = enrollment.batch?.linkedFromBatchId ?? enrollment.batchId;
+      if (seenFamilies.has(familyKey)) {
         continue;
       }
+      seenFamilies.add(familyKey);
       const family = await loadAssignmentFamily(enrollment.id);
-      const eligibility = await certificateEligibilityService.evaluate(enrollment.id);
-      const pending = pendingReviewFrom(eligibility, enrollment, await familyAcademicsReady(family));
-      if (pending) {
-        pendingReviews.push(pending);
+      if (family.missingAssigned || !family.primaryEnrollmentId) {
+        continue;
+      }
+      const evaluations = await Promise.all(
+        family.assignedEnrollmentIds.map((id) => certificateEligibilityService.evaluate(id)),
+      );
+      const academicsReady = evaluations.every((row) => academicRequirementsMet(row.requirements));
+      if (!academicsReady) {
+        continue;
+      }
+      if (evaluations.every((row) => row.eligible)) {
+        try {
+          await this.issueIfEligible(family.primaryEnrollmentId);
+        } catch {
+          // A failed render should not hide certificates that already exist.
+        }
+        continue;
+      }
+      for (const evaluation of evaluations) {
+        const row = enrollments.find((item) => item.id === evaluation.enrollmentId);
+        if (!row) {
+          continue;
+        }
+        const pending = pendingReviewFrom(evaluation, row, true);
+        if (pending) {
+          pendingReviews.push(pending);
+        }
       }
     }
     const rows = await certificateRepository.listForTrainee(user.id);

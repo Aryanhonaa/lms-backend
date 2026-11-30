@@ -25,7 +25,11 @@ export const authController = {
   },
 
   async logout(req: Request, res: Response): Promise<void> {
-    await authService.logout(authService.readSessionToken(req.cookies));
+    try {
+      await authService.logout(authService.readSessionToken(req.cookies));
+    } catch {
+      // The cookie is cleared either way.
+    }
     clearSessionCookie(res);
     sendSuccess(res, { loggedOut: true });
   },

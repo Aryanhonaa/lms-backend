@@ -113,11 +113,24 @@ export const programBatchRepository = {
   },
 
   async nextBatchNumber(month: number, year: number) {
-    const top = await prisma.programBatch.aggregate({
-      where: { month, year },
-      _max: { batchNumber: true },
+    const { buildBatchCode, nextFreeBatchNumber } = await import("../utils/batch-code");
+    const sample = buildBatchCode(month, year, 1);
+    const prefix = sample.slice(0, sample.lastIndexOf("-") + 1);
+    const rows = await prisma.programBatch.findMany({
+      where: { code: { startsWith: prefix } },
+      select: { batchNumber: true, code: true },
     });
-    return (top._max.batchNumber ?? 0) + 1;
+    const used = new Set<number>();
+    for (const row of rows) {
+      if (row.batchNumber && row.batchNumber > 0) {
+        used.add(row.batchNumber);
+      }
+      const match = row.code?.match(/-(\d+)$/);
+      if (match) {
+        used.add(Number(match[1]));
+      }
+    }
+    return nextFreeBatchNumber(used);
   },
 
   delete(id: string) {

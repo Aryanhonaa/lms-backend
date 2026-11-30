@@ -30,6 +30,7 @@ export type CourseOutcomeResult = {
   outcome: CourseOutcome;
   courseStatus: CourseRunStatus;
   failedAssessments: FailedAssessmentSummary[];
+  awaitingReview: boolean;
   lastActivityAt: string | null;
   finishedAt: string | null;
 };
@@ -103,12 +104,25 @@ export function evaluateCourseOutcome(
     });
 
   const allRequiredPassed = requiredQuizzes.every((quiz) => quizState(facts, quiz.id).passed);
+  const awaitingReview = requiredQuizzes.some((quiz) => quizState(facts, quiz.id).pendingReview);
+
+  if (awaitingReview) {
+    return {
+      outcome: "PENDING",
+      courseStatus: finished ? "FINISHED" : "IN_PROGRESS",
+      failedAssessments: [],
+      awaitingReview: true,
+      lastActivityAt,
+      finishedAt: null,
+    };
+  }
 
   if (!finished) {
     return {
       outcome: "PENDING",
       courseStatus: "IN_PROGRESS",
       failedAssessments,
+      awaitingReview: false,
       lastActivityAt,
       finishedAt: null,
     };
@@ -118,6 +132,7 @@ export function evaluateCourseOutcome(
       outcome: "PASSED",
       courseStatus: "FINISHED",
       failedAssessments: [],
+      awaitingReview: false,
       lastActivityAt,
       finishedAt: lastActivityAt,
     };
@@ -126,6 +141,7 @@ export function evaluateCourseOutcome(
     outcome: "FAILED",
     courseStatus: "FINISHED",
     failedAssessments,
+    awaitingReview: false,
     lastActivityAt,
     finishedAt: lastActivityAt,
   };

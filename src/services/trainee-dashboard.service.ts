@@ -2,12 +2,15 @@ import { AssessmentAttemptStatus } from "../generated/prisma";
 import { prisma } from "../config/prisma";
 import { announcementService } from "./announcement.service";
 import { assignmentService } from "./assignment.service";
+import { givenAssignmentService } from "./given-assignment.service";
 import { calendarService, type CalendarEventType } from "./calendar.service";
 import { leaderboardService } from "./leaderboard.service";
 import { progressService } from "./progress.service";
 import { resolveDashboardRange } from "./trainer-dashboard.service";
 import type { AuthUser } from "../types";
+import { env } from "../config/env";
 import { ACTIVE_STATUS_FILTER } from "../utils/enrollment-status";
+import { zonedYmd } from "../utils/timezone";
 
 const ACTIONABLE_SUBMISSION = new Set(["NOT_STARTED", "IN_PROGRESS", "CHANGES_REQUESTED"]);
 const DONE_LEARNING = new Set(["COMPLETED", "PASSED"]);
@@ -42,6 +45,9 @@ function continueHref(
 
 function eventHref(type: CalendarEventType, sourceId: string, programId: string): string {
   if (type === "ASSIGNMENT") {
+    if (sourceId.startsWith("given:")) {
+      return `/trainee/assignments/given/${sourceId.slice("given:".length)}`;
+    }
     return `/trainee/assignments/${sourceId}`;
   }
   if (type === "EXAM") {
@@ -98,7 +104,11 @@ export const traineeDashboardService = {
         settled(loadUpcoming(user, now, end)),
         settled(loadPendingAssignments(user)),
         settled(loadAnnouncements(user)),
-        settled(primary ? loadTopStudent(user, primary.program.id) : Promise.resolve(null)),
+        settled(
+          primary
+            ? loadTopStudent(user, primary.program.id, primary.batch?.id)
+            : Promise.resolve(null),
+        ),
         settled(loadAnswerReviews(user.id)),
       ]);
 
@@ -298,10 +308,13 @@ async function loadLearning(user: AuthUser, programId: string, batchId?: string 
 
 async function loadUpcoming(user: AuthUser, now: Date, rangeEnd: Date) {
   const { events } = await calendarService.listForUser(user);
+  const today = zonedYmd(now, env.timezone);
+  const horizon = new Date(Math.max(rangeEnd.getTime(), now.getTime() + 45 * 24 * 60 * 60 * 1000));
+  const lastDay = zonedYmd(horizon, env.timezone);
   return events
     .filter((item) => {
-      const at = new Date(item.startsAt).getTime();
-      return at >= now.getTime() && at < rangeEnd.getTime();
+      const day = zonedYmd(new Date(item.startsAt), env.timezone);
+      return day >= today && day <= lastDay;
     })
     .slice(0, 8)
     .map((item) => ({
@@ -311,10 +324,12 @@ async function loadUpcoming(user: AuthUser, now: Date, rangeEnd: Date) {
 }
 
 async function loadPendingAssignments(user: AuthUser) {
-  const { assignments } = await assignmentService.listForTrainee(user);
-  return assignments
+  const [{ assignments }, given] = await Promise.all([
+    assignmentService.listForTrainee(user),
+    givenAssignmentService.listForTrainee(user),
+  ]);
+  const courseRows = assignments
     .filter((row) => ACTIONABLE_SUBMISSION.has(row.submission.status) && row.assignment.status !== "LOCKED")
-    .slice(0, 8)
     .map((row) => ({
       id: row.assignment.id,
       title: row.assignment.title,
@@ -324,6 +339,18 @@ async function loadPendingAssignments(user: AuthUser) {
       isLate: Boolean(row.assignment.pastDue && row.submission.status !== "SUBMITTED"),
       href: `/trainee/assignments/${row.assignment.id}`,
     }));
+  const trainerRows = given.assignments
+    .filter((row) => row.status === "PUBLISHED" && (!row.submission || row.submission.status === "RETURNED_FOR_CHANGES"))
+    .map((row) => ({
+      id: row.id,
+      title: row.title,
+      programTitle: row.program?.title ?? row.batch.name,
+      dueDate: row.dueAt,
+      status: row.submission?.status ?? "NOT_STARTED",
+      isLate: row.overdue,
+      href: `/trainee/assignments/given/${row.id}`,
+    }));
+  return [...trainerRows, ...courseRows].slice(0, 8);
 }
 
 async function loadAnnouncements(user: AuthUser) {
@@ -345,6 +372,7 @@ async function loadAnswerReviews(userId: string) {
     select: {
       id: true,
       batchId: true,
+      programId: true,
       program: { select: { title: true } },
       batch: { select: { name: true } },
     },
@@ -363,7 +391,16 @@ async function loadAnswerReviews(userId: string) {
       quizId: true,
       batchId: true,
       revealedAt: true,
-      quiz: { select: { id: true, title: true, kind: true } },
+      quiz: {
+        select: {
+          id: true,
+          title: true,
+          kind: true,
+          programId: true,
+          week: { select: { programId: true } },
+          day: { select: { week: { select: { programId: true } } } },
+        },
+      },
     },
     orderBy: [{ revealedAt: "desc" }, { updatedAt: "desc" }],
     take: 24,
@@ -387,44 +424,55 @@ async function loadAnswerReviews(userId: string) {
       passed: true,
       submittedAt: true,
       attemptNumber: true,
+      enrollment: {
+        select: {
+          programId: true,
+          batchId: true,
+          program: { select: { title: true } },
+          batch: { select: { name: true } },
+        },
+      },
     },
-    orderBy: [{ attemptNumber: "desc" }],
+    orderBy: [{ submittedAt: "desc" }, { attemptNumber: "desc" }],
   });
-  const latestAttempt = new Map<string, (typeof attempts)[number]>();
-  for (const attempt of attempts) {
-    const key = `${attempt.enrollmentId}:${attempt.quizId}`;
-    if (!latestAttempt.has(key)) {
-      latestAttempt.set(key, attempt);
-    }
-  }
 
   const rows = [];
+  const seenQuiz = new Set<string>();
   for (const release of releases) {
-    const enrollment = byBatch.get(release.batchId);
-    if (!enrollment) {
+    const quizProgramId =
+      release.quiz.programId ?? release.quiz.week?.programId ?? release.quiz.day?.week?.programId ?? null;
+    const attempt =
+      attempts.find(
+        (row) => row.quizId === release.quizId && quizProgramId !== null && row.enrollment.programId === quizProgramId,
+      ) ?? attempts.find((row) => row.quizId === release.quizId);
+    if (!attempt || seenQuiz.has(release.quizId)) {
       continue;
     }
-    const attempt = latestAttempt.get(`${enrollment.id}:${release.quizId}`);
-    if (!attempt) {
+    seenQuiz.add(release.quizId);
+    const labeled = {
+      program: attempt.enrollment.program,
+      batch: attempt.enrollment.batch,
+    };
+    if (!labeled) {
       continue;
     }
     rows.push({
       quizId: release.quiz.id,
       title: release.quiz.title,
       kind: release.quiz.kind,
-      programTitle: enrollment.program.title,
-      batchName: enrollment.batch?.name ?? null,
+      programTitle: labeled.program.title,
+      batchName: labeled.batch?.name ?? null,
       score: attempt.score === null ? null : Number(attempt.score),
       passed: attempt.passed,
       revealedAt: release.revealedAt?.toISOString() ?? null,
-      href: `/trainee/assessments/${release.quiz.id}?review=answers`,
+      href: `/trainee/assessments/${release.quiz.id}?review=answers&batchId=${encodeURIComponent(attempt.enrollment.batchId)}`,
     });
   }
   return rows.slice(0, 8);
 }
 
-async function loadTopStudent(user: AuthUser, programId: string) {
-  const { boards } = await leaderboardService.forTrainee(user, programId);
+async function loadTopStudent(user: AuthUser, programId: string, batchId?: string) {
+  const { boards } = await leaderboardService.forTrainee(user, programId, batchId);
   const board = boards[0];
   const top = board?.entries[0];
   if (!board || !top) {

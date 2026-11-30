@@ -6,6 +6,7 @@ export type ApiSuccessResponse<T> = {
 export type ApiErrorBody = {
   message: string;
   code: string;
+  fields?: Record<string, string>;
 };
 
 export type ApiErrorResponse = {

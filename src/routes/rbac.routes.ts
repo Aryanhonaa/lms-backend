@@ -2,6 +2,7 @@ import { Router } from "express";
 import multer from "multer";
 import { assessmentController } from "../controllers/assessment.controller";
 import { assignmentController } from "../controllers/assignment.controller";
+import { givenAssignmentController } from "../controllers/given-assignment.controller";
 import { attendanceController } from "../controllers/attendance.controller";
 import { calendarController } from "../controllers/calendar.controller";
 import { adminController, trainerController, traineeController } from "../controllers/rbac.controller";
@@ -38,6 +39,12 @@ import {
   reviewSubmissionSchema,
   submitAttemptSchema,
 } from "../validators/assessment.validators";
+import {
+  createGivenAssignmentSchema,
+  gradeGivenSubmissionSchema,
+  submitGivenAssignmentSchema,
+  updateGivenAssignmentSchema,
+} from "../validators/given-assignment.validators";
 import { markAttendanceSchema, updateAttendanceSchema } from "../validators/attendance.validators";
 import {
   assignRequirementSchema,
@@ -64,7 +71,15 @@ import {
 import { revokeCertificateSchema } from "../validators/certificate.validators";
 import { usageHeartbeatSchema } from "../validators/app-usage.validators";
 import { createCalendarActivitySchema } from "../validators/calendar.validators";
+import { swotController } from "../controllers/swot.controller";
+import { auditController } from "../controllers/audit.controller";
 import { trainerProgramRouter } from "./program.routes";
+import { mountHandoverRoutes, mountTrainerFeedbackRoutes } from "./team-lead.routes";
+
+const auditUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024, files: 10 },
+});
 
 function mountBatchTrackerRoutes(router: Router) {
   router.get("/batch-catalog", asyncHandler(batchController.catalog));
@@ -126,7 +141,17 @@ adminRouter.get("/operations", asyncHandler(adminController.getOperations));
 adminRouter.get("/trainers", asyncHandler(adminController.listTrainers));
 adminRouter.get("/trainees", asyncHandler(adminController.listTrainees));
 adminRouter.get("/trainees/:userId", asyncHandler(adminController.getTrainee));
+adminRouter.get("/trainees/:userId/swot", asyncHandler(swotController.adminView));
+adminRouter.get("/trainees/:traineeId/audits", asyncHandler(auditController.traineeSummary));
+adminRouter.get("/audits/batches", asyncHandler(auditController.listBatches));
+adminRouter.get("/audits/batches/:batchId/trainees", asyncHandler(auditController.listBatchTrainees));
+adminRouter.get("/audits", asyncHandler(auditController.list));
+adminRouter.get("/audits/attachments/:attachmentId", asyncHandler(auditController.downloadAttachment));
+adminRouter.get("/audits/:auditId", asyncHandler(auditController.get));
+adminRouter.get("/batches/:batchId/swot-status", asyncHandler(swotController.batchStatus));
 adminRouter.get("/programs", asyncHandler(programController.listForAdmin));
+adminRouter.get("/given-assignments", asyncHandler(givenAssignmentController.listForTrainer));
+adminRouter.get("/given-assignments/:id", asyncHandler(givenAssignmentController.getForTrainer));
 adminRouter.get("/programs/:programId", asyncHandler(programController.get));
 adminRouter.get("/programs/:programId/trainers", asyncHandler(programController.listTrainers));
 adminRouter.post(
@@ -176,6 +201,7 @@ adminRouter.patch(
 );
 adminRouter.get("/analytics/app-usage", asyncHandler(appUsageController.analytics));
 mountBatchTrackerRoutes(adminRouter);
+mountHandoverRoutes(adminRouter);
 adminRouter.patch("/batches/:batchId", validateBody(batchSchema.partial()), asyncHandler(batchController.update));
 adminRouter.post("/teams", validateBody(teamSchema), asyncHandler(teamController.create));
 adminRouter.patch("/teams/:teamId", validateBody(updateTeamSchema), asyncHandler(teamController.update));
@@ -216,6 +242,26 @@ trainerRouter.post(
   validateBody(gradeAttemptSchema),
   asyncHandler(assessmentController.gradeAttempt),
 );
+trainerRouter.post(
+  "/given-assignments",
+  validateBody(createGivenAssignmentSchema),
+  asyncHandler(givenAssignmentController.create),
+);
+trainerRouter.get("/given-assignments", asyncHandler(givenAssignmentController.listForTrainer));
+trainerRouter.get("/given-assignments/roster", asyncHandler(givenAssignmentController.roster));
+trainerRouter.get("/given-assignments/review", asyncHandler(givenAssignmentController.reviewQueue));
+trainerRouter.get("/given-assignments/:id", asyncHandler(givenAssignmentController.getForTrainer));
+trainerRouter.patch(
+  "/given-assignments/:id",
+  validateBody(updateGivenAssignmentSchema),
+  asyncHandler(givenAssignmentController.update),
+);
+trainerRouter.delete("/given-assignments/:id", asyncHandler(givenAssignmentController.remove));
+trainerRouter.post(
+  "/given-assignments/:id/submissions/:submissionId/grade",
+  validateBody(gradeGivenSubmissionSchema),
+  asyncHandler(givenAssignmentController.grade),
+);
 trainerRouter.get("/assignments", asyncHandler(assignmentController.listForTrainer));
 trainerRouter.get("/assignments/:id", asyncHandler(assignmentController.getForTrainer));
 trainerRouter.get(
@@ -239,6 +285,23 @@ trainerRouter.patch(
 );
 trainerRouter.get("/enrollments", asyncHandler(interventionController.listEnrollments));
 trainerRouter.get("/trainees", asyncHandler(enrollmentController.listTrainerTrainees));
+trainerRouter.get("/trainees/:traineeId/swot", asyncHandler(swotController.trainerView));
+trainerRouter.get("/trainees/:traineeId/swot/suggest", asyncHandler(swotController.suggest));
+trainerRouter.post("/trainees/:traineeId/swot", asyncHandler(swotController.create));
+trainerRouter.get("/trainees/:traineeId/audits", asyncHandler(auditController.traineeSummary));
+trainerRouter.get("/batches/:batchId/swot-status", asyncHandler(swotController.batchStatus));
+trainerRouter.get("/audits/batches", asyncHandler(auditController.listBatches));
+trainerRouter.get("/audits/batches/:batchId/trainees", asyncHandler(auditController.listBatchTrainees));
+trainerRouter.get("/audits", asyncHandler(auditController.list));
+trainerRouter.get("/audits/attachments/:attachmentId", asyncHandler(auditController.downloadAttachment));
+trainerRouter.get("/audits/:auditId", asyncHandler(auditController.get));
+trainerRouter.post(
+  "/audits",
+  auditUpload.array("files", 10),
+  asyncHandler(auditController.create),
+);
+trainerRouter.patch("/audits/:auditId", asyncHandler(auditController.update));
+trainerRouter.delete("/audits/:auditId", asyncHandler(auditController.remove));
 trainerRouter.get("/enrollments/:enrollmentId/progress", asyncHandler(enrollmentController.getEnrollmentProgress));
 trainerRouter.get("/requirements", asyncHandler(interventionController.listRequirements));
 trainerRouter.get("/requirements/:id", asyncHandler(interventionController.getRequirement));
@@ -289,6 +352,7 @@ trainerRouter.patch(
   asyncHandler(attendanceController.update),
 );
 mountBatchTrackerRoutes(trainerRouter);
+mountTrainerFeedbackRoutes(trainerRouter);
 trainerRouter.use(trainerProgramRouter);
 
 export const traineeRouter = Router();
@@ -313,6 +377,13 @@ traineeRouter.post(
   "/attempts/:id/submit",
   validateBody(submitAttemptSchema),
   asyncHandler(assessmentController.submitAttempt),
+);
+traineeRouter.get("/given-assignments", asyncHandler(givenAssignmentController.listForTrainee));
+traineeRouter.get("/given-assignments/:id", asyncHandler(givenAssignmentController.getForTrainee));
+traineeRouter.post(
+  "/given-assignments/:id/submit",
+  validateBody(submitGivenAssignmentSchema),
+  asyncHandler(givenAssignmentController.submit),
 );
 traineeRouter.get("/assignments", asyncHandler(assignmentController.listForTrainee));
 traineeRouter.get("/assignments/:id", asyncHandler(assignmentController.getForTrainee));
@@ -351,6 +422,7 @@ traineeRouter.get("/feedback/:id", asyncHandler(feedbackController.get));
 traineeRouter.get("/announcements", asyncHandler(announcementController.list));
 traineeRouter.get("/notifications", asyncHandler(announcementController.inbox));
 traineeRouter.post("/notifications/read", asyncHandler(announcementController.markRead));
+traineeRouter.get("/swot", asyncHandler(swotController.traineeShared));
 traineeRouter.get("/certificates", asyncHandler(certificateController.listMine));
 traineeRouter.get("/certificates/:certificateId", asyncHandler(certificateController.getMine));
 traineeRouter.get("/programs/:programId/certificate", asyncHandler(certificateController.status));
