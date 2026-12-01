@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import { prisma } from "../src/config/prisma";
 import { hashPassword } from "../src/utils/password";
+import { cookieAttributes, sessionSetCookie } from "./cookie-header";
 
 const app = createApp();
 
@@ -271,6 +272,83 @@ describe("authentication and RBAC", () => {
       where: { email: accounts.trainer.email },
       data: { passwordHash: await hashPassword(password) },
     });
+  });
+
+  it("authorizes /api/v1/auth/me over plain HTTP on a LAN IP without a Secure cookie", async () => {
+    const previousSecure = process.env.COOKIE_SECURE;
+    const previousPublicUrl = process.env.LMS_PUBLIC_URL;
+    process.env.COOKIE_SECURE = "true";
+    process.env.LMS_PUBLIC_URL = "https://learn.example";
+
+    try {
+      const login = await request(app)
+        .post("/api/v1/auth/login")
+        .set("Host", "10.80.80.220:3007")
+        .send({
+          email: accounts.ops.email,
+          password,
+        });
+      const attributes = cookieAttributes(sessionSetCookie(login.headers));
+
+      expect(login.status).toBe(200);
+      expect(attributes).toContain("httponly");
+      expect(attributes).toContain("samesite=lax");
+      expect(attributes).not.toContain("secure");
+      expect(login.headers["content-security-policy"]).not.toContain("upgrade-insecure-requests");
+      expect(login.headers["cross-origin-opener-policy"]).toBeUndefined();
+
+      const me = await request(app)
+        .get("/api/v1/auth/me")
+        .set("Host", "10.80.80.220:3007")
+        .set("Cookie", sessionSetCookie(login.headers).split(";")[0]);
+
+      expect(me.status).toBe(200);
+      expect(me.body.data.user.email).toBe(accounts.ops.email);
+    } finally {
+      if (previousSecure === undefined) delete process.env.COOKIE_SECURE;
+      else process.env.COOKIE_SECURE = previousSecure;
+      if (previousPublicUrl === undefined) delete process.env.LMS_PUBLIC_URL;
+      else process.env.LMS_PUBLIC_URL = previousPublicUrl;
+    }
+  });
+
+  it("marks the session cookie Secure for an HTTPS login and still accepts /api/v1/auth/me", async () => {
+    const previousSecure = process.env.COOKIE_SECURE;
+    const previousPublicUrl = process.env.LMS_PUBLIC_URL;
+    delete process.env.COOKIE_SECURE;
+    delete process.env.LMS_PUBLIC_URL;
+
+    try {
+      const login = await request(app)
+        .post("/api/v1/auth/login")
+        .set("Host", "learn.example")
+        .set("X-Forwarded-Proto", "https")
+        .send({
+          email: accounts.ops.email,
+          password,
+        });
+      const attributes = cookieAttributes(sessionSetCookie(login.headers));
+
+      expect(login.status).toBe(200);
+      expect(attributes).toContain("secure");
+      expect(attributes).toContain("samesite=lax");
+      expect(login.headers["content-security-policy"]).toContain("upgrade-insecure-requests");
+      expect(login.headers["cross-origin-opener-policy"]).toBe("same-origin");
+
+      const me = await request(app)
+        .get("/api/v1/auth/me")
+        .set("Host", "learn.example")
+        .set("X-Forwarded-Proto", "https")
+        .set("Cookie", sessionSetCookie(login.headers).split(";")[0]);
+
+      expect(me.status).toBe(200);
+      expect(me.body.data.user.email).toBe(accounts.ops.email);
+    } finally {
+      if (previousSecure === undefined) delete process.env.COOKIE_SECURE;
+      else process.env.COOKIE_SECURE = previousSecure;
+      if (previousPublicUrl === undefined) delete process.env.LMS_PUBLIC_URL;
+      else process.env.LMS_PUBLIC_URL = previousPublicUrl;
+    }
   });
 
   it("rejects password changes with an incorrect current password", async () => {
