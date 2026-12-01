@@ -135,12 +135,19 @@ export const enrollmentRepository = {
     });
   },
 
-  findFactsByProgram(programId: string, batchId?: string) {
+  findFactsByProgram(programId: string, batchId?: string, options?: { batchIds?: string[] }) {
+    if (options?.batchIds && options.batchIds.length === 0) {
+      return Promise.resolve([]);
+    }
     return prisma.enrollment.findMany({
       where: {
         programId,
         status: ACTIVE_STATUS_FILTER,
-        ...(batchId ? { batchId } : {}),
+        ...(options?.batchIds
+          ? { batchId: { in: options.batchIds } }
+          : batchId
+            ? { batchId }
+            : {}),
       },
       include: {
         ...progressFactsInclude,

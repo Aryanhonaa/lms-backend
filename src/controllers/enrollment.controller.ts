@@ -41,8 +41,8 @@ export const enrollmentController = {
   },
 
   async listTrainerTrainees(req: Request, res: Response) {
-    const programId = typeof req.query.programId === "string" ? req.query.programId : undefined;
-    sendSuccess(res, await enrollmentService.listTrainerTrainees(req.user!, programId));
+    const batchId = typeof req.query.batchId === "string" ? req.query.batchId : undefined;
+    sendSuccess(res, await enrollmentService.listTrainerTrainees(req.user!, batchId));
   },
 
   async getEnrollmentProgress(req: Request, res: Response) {

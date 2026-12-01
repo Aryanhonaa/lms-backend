@@ -15,6 +15,7 @@ import type {
   SubmitGivenAssignmentInput,
   UpdateGivenAssignmentInput,
 } from "../validators/given-assignment.validators";
+import { batchService } from "./batch.service";
 
 const FILE_EXTENSIONS = ["pdf", "doc", "docx", "png", "jpg", "jpeg", "zip", "txt"];
 const KATHMANDU = "Asia/Kathmandu";
@@ -84,6 +85,8 @@ function assertSubmissionContent(type: TrainerSubmissionType, input: SubmitGiven
 }
 
 async function batchForTrainer(user: AuthUser, batchId: string) {
+  // Same access rule as the Assignments batch picker: creator, assigned trainer, or program trainer.
+  await batchService.requireBatchAccess(user, batchId);
   const batch = await prisma.programBatch.findUnique({
     where: { id: batchId },
     include: { program: { select: { id: true, title: true } } },
@@ -91,14 +94,15 @@ async function batchForTrainer(user: AuthUser, batchId: string) {
   if (!batch) {
     throw ApiError.notFound("Batch not found");
   }
-  if (user.role === "ADMIN" || user.role === "SUPER_ADMIN") {
-    return batch;
-  }
-  const assigned = await prisma.batchTrainer.findFirst({ where: { batchId, userId: user.id } });
-  if (!assigned) {
-    throw ApiError.forbidden("You are not assigned to this batch");
-  }
   return batch;
+}
+
+async function trainerBatchIds(userId: string): Promise<string[]> {
+  const [assigned, created] = await Promise.all([
+    prisma.batchTrainer.findMany({ where: { userId }, select: { batchId: true } }),
+    prisma.programBatch.findMany({ where: { createdByUserId: userId }, select: { id: true } }),
+  ]);
+  return [...new Set([...assigned.map((row) => row.batchId), ...created.map((row) => row.id)])];
 }
 
 async function enrolledIds(batchId: string, traineeIds?: string[]) {
@@ -272,22 +276,23 @@ export const givenAssignmentService = {
 
   async listForTrainer(user: AuthUser, batchId?: string, status?: string) {
     const whereStatus = status === "DRAFT" || status === "PUBLISHED" || status === "CLOSED" ? status : undefined;
-    const batches =
-      user.role === "ADMIN" || user.role === "SUPER_ADMIN"
-        ? null
-        : await prisma.batchTrainer.findMany({ where: { userId: user.id }, select: { batchId: true } });
+    const isAdmin = user.role === "ADMIN" || user.role === "SUPER_ADMIN";
+    if (batchId) {
+      await batchForTrainer(user, batchId);
+    }
+    const allowedBatchIds = isAdmin || batchId ? null : await trainerBatchIds(user.id);
     const rows = await prisma.trainerAssignment.findMany({
       where: {
-        ...(batchId ? { batchId } : {}),
         ...(whereStatus ? { status: whereStatus } : {}),
-        ...(batches ? { batchId: { in: batches.map((row) => row.batchId) } } : {}),
+        ...(batchId
+          ? { batchId }
+          : allowedBatchIds
+            ? { batchId: { in: allowedBatchIds } }
+            : {}),
       },
       include: listInclude,
       orderBy: [{ dueAt: "asc" }, { createdAt: "desc" }],
     });
-    if (batchId && batches && !batches.some((row) => row.batchId === batchId)) {
-      throw ApiError.forbidden("You are not assigned to this batch");
-    }
     return { assignments: rows.map(toListItem) };
   },
 

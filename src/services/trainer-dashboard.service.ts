@@ -161,6 +161,16 @@ export const trainerDashboardService = {
 
     const contains = { contains: query, mode: "insensitive" as const };
 
+    const myBatchIds = (
+      await prisma.programBatch.findMany({
+        where: {
+          programId: { in: programIds },
+          OR: [{ createdByUserId: user.id }, { trainers: { some: { userId: user.id } } }],
+        },
+        select: { id: true },
+      })
+    ).map((row) => row.id);
+
     const [programs, enrollments, assignments, quizzes] = await Promise.all([
       prisma.program.findMany({
         where: { id: { in: programIds }, OR: [{ title: contains }, { category: contains }] },
@@ -168,20 +178,23 @@ export const trainerDashboardService = {
         orderBy: { updatedAt: "desc" },
         take: 5,
       }),
-      prisma.enrollment.findMany({
-        where: {
-          programId: { in: programIds },
-          status: ACTIVE_STATUS_FILTER,
-          user: { OR: [{ name: contains }, { email: contains }] },
-        },
-        select: {
-          programId: true,
-          program: { select: { title: true } },
-          user: { select: { id: true, name: true, email: true } },
-        },
-        orderBy: { createdAt: "desc" },
-        take: 12,
-      }),
+      myBatchIds.length === 0
+        ? Promise.resolve([])
+        :       prisma.enrollment.findMany({
+            where: {
+              batchId: { in: myBatchIds },
+              status: ACTIVE_STATUS_FILTER,
+              user: { OR: [{ name: contains }, { email: contains }] },
+            },
+            select: {
+              programId: true,
+              program: { select: { title: true } },
+              batch: { select: { id: true, name: true, linkedFromBatchId: true } },
+              user: { select: { id: true, name: true, email: true } },
+            },
+            orderBy: { createdAt: "desc" },
+            take: 12,
+          }),
       prisma.assignment.findMany({
         where: { day: { week: { programId: { in: programIds } } }, title: contains },
         select: { id: true, title: true, day: { select: { week: { select: { program: { select: { title: true } } } } } } },
@@ -210,12 +223,13 @@ export const trainerDashboardService = {
         continue;
       }
       seenTrainees.add(row.user.id);
+      const rootBatchId = row.batch?.linkedFromBatchId ?? row.batch?.id;
       trainees.push({
         id: row.user.id,
         name: row.user.name,
         email: row.user.email,
-        programTitle: row.program.title,
-        href: `/trainer/trainees?programId=${row.programId}`,
+        programTitle: row.batch?.name ? `${row.batch.name} · ${row.program.title}` : row.program.title,
+        href: rootBatchId ? `/trainer/trainees?batchId=${rootBatchId}` : "/trainer/trainees",
       });
       if (trainees.length >= 5) {
         break;
@@ -257,14 +271,26 @@ async function loadStatistics(userId: string, programIds: string[]) {
     };
   }
 
+  const myBatchIds = (
+    await prisma.programBatch.findMany({
+      where: {
+        programId: { in: programIds },
+        OR: [{ createdByUserId: userId }, { trainers: { some: { userId } } }],
+      },
+      select: { id: true },
+    })
+  ).map((row) => row.id);
+
   const [totalPrograms, activePrograms, traineeRows, pendingReviews, quizPending, givenPending] = await Promise.all([
     prisma.program.count({ where: { id: { in: programIds } } }),
     prisma.program.count({ where: { id: { in: programIds }, status: { in: ACTIVE_PROGRAM } } }),
-    prisma.enrollment.findMany({
-      where: { programId: { in: programIds }, status: ACTIVE_STATUS_FILTER },
-      select: { userId: true },
-      distinct: ["userId"],
-    }),
+    myBatchIds.length === 0
+      ? Promise.resolve([])
+      : prisma.enrollment.findMany({
+          where: { batchId: { in: myBatchIds }, status: ACTIVE_STATUS_FILTER },
+          select: { userId: true },
+          distinct: ["userId"],
+        }),
     prisma.interventionFlag.count({
       where: { programId: { in: programIds }, status: InterventionStatus.OPEN },
     }),

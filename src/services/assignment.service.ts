@@ -519,10 +519,12 @@ export const assignmentService = {
     }
     await programService.requireTrainerOnProgram(user, programId);
     const submissions = await assignmentSubmissionRepository.findForAssignment(assignment.id, scope.batchId);
+    // Drafts stay private to the trainee until they submit.
+    const visibleSubmissions = submissions.filter((row) => row.status !== AssignmentSubmissionStatus.IN_PROGRESS);
     const attachments = await contentAttachmentRepository.listForAssignment(assignment.id);
     const enrollments = await enrollmentRepository.findRoster(programId, scope.batchId);
-    const byEnrollment = new Map<string, typeof submissions>();
-    for (const row of submissions) {
+    const byEnrollment = new Map<string, typeof visibleSubmissions>();
+    for (const row of visibleSubmissions) {
       const list = byEnrollment.get(row.enrollmentId) ?? [];
       list.push(row);
       byEnrollment.set(row.enrollmentId, list);
@@ -563,7 +565,7 @@ export const assignmentService = {
         maxFileSizeMb: assignment.maxFileSizeMb,
         attachments: attachments.map(publicAttachment),
       },
-      submissions: submissions.map((row) => ({
+      submissions: visibleSubmissions.map((row) => ({
         ...toAttemptPayload(assignment, row),
         trainee: row.enrollment.user,
         batch: row.enrollment.batch,

@@ -91,13 +91,27 @@ export const enrollmentService = {
     };
   },
 
-  async buildRoster(programId: string, batchId?: string) {
+  async listTrainerBatchIds(userId: string, programIds?: string[]) {
+    if (programIds && programIds.length === 0) {
+      return [] as string[];
+    }
+    const rows = await prisma.programBatch.findMany({
+      where: {
+        ...(programIds ? { programId: { in: programIds } } : {}),
+        OR: [{ createdByUserId: userId }, { trainers: { some: { userId } } }],
+      },
+      select: { id: true },
+    });
+    return rows.map((row) => row.id);
+  },
+
+  async buildRoster(programId: string, batchId?: string, options?: { batchIds?: string[] }) {
     const program = await programRepository.findTreeById(programId);
     if (!program) {
       throw ApiError.notFound("Program not found");
     }
     const { progressService } = await import("./progress.service");
-    const rows = await enrollmentRepository.findFactsByProgram(programId, batchId);
+    const rows = await enrollmentRepository.findFactsByProgram(programId, batchId, options);
     const trainees: TraineeRosterRow[] = rows.map((row) => {
       const view = progressService.compute(program, row.id, progressService.factsFromEnrollment(row));
       return {
@@ -133,38 +147,91 @@ export const enrollmentService = {
 
   async listProgramTrainees(user: AuthUser, programId: string) {
     await programService.requireTrainerOnProgram(user, programId);
-    return this.buildRoster(programId);
+    const batchIds = await this.listTrainerBatchIds(user.id, [programId]);
+    return this.buildRoster(programId, undefined, { batchIds });
   },
 
-  async listTrainerTrainees(user: AuthUser, filterProgramId?: string) {
-    const programIds = await programService.listProgramIdsForTrainer(user.id);
-    const programs = await prisma.program.findMany({
-      where: { id: { in: programIds } },
-      select: { id: true, title: true },
-      orderBy: { title: "asc" },
+  async listTrainerTrainees(user: AuthUser, filterBatchId?: string) {
+    // Root batches this trainer created or is assigned to (plus their linked course batches).
+    const rootBatches = await prisma.programBatch.findMany({
+      where: {
+        linkedFromBatchId: null,
+        OR: [{ createdByUserId: user.id }, { trainers: { some: { userId: user.id } } }],
+      },
+      select: {
+        id: true,
+        name: true,
+        code: true,
+        programId: true,
+        program: { select: { id: true, title: true } },
+        linkedBatches: {
+          select: {
+            id: true,
+            programId: true,
+            program: { select: { id: true, title: true } },
+          },
+        },
+      },
+      orderBy: [{ startDate: "desc" }, { createdAt: "desc" }],
     });
 
-    if (programIds.length === 0) {
-      return { programs: [], trainees: [], counts: traineeRosterCounts([]) };
+    const batches = rootBatches.map((batch) => ({
+      id: batch.id,
+      name: batch.name,
+      code: batch.code,
+      programTitle: batch.program.title,
+    }));
+
+    if (batches.length === 0) {
+      return { batches: [], programs: [], trainees: [], counts: traineeRosterCounts([]) };
     }
 
-    let targetProgramIds = programIds;
-    if (filterProgramId) {
-      if (!programIds.includes(filterProgramId)) {
-        throw ApiError.forbidden("You don't have access to this program.");
+    if (filterBatchId && !rootBatches.some((batch) => batch.id === filterBatchId)) {
+      throw ApiError.forbidden("You don't have access to this batch.");
+    }
+
+    const selectedRoots = filterBatchId
+      ? rootBatches.filter((batch) => batch.id === filterBatchId)
+      : rootBatches;
+
+    const familyByEnrollmentBatch = new Map<string, { id: string; name: string }>();
+    const batchIdsByProgram = new Map<string, string[]>();
+    const programTitleById = new Map<string, string>();
+
+    for (const root of selectedRoots) {
+      programTitleById.set(root.program.id, root.program.title);
+      const familyIds = [root.id, ...root.linkedBatches.map((linked) => linked.id)];
+      for (const familyId of familyIds) {
+        familyByEnrollmentBatch.set(familyId, { id: root.id, name: root.name });
       }
-      targetProgramIds = [filterProgramId];
+
+      const rootProgramBatches = batchIdsByProgram.get(root.programId) ?? [];
+      rootProgramBatches.push(root.id);
+      batchIdsByProgram.set(root.programId, rootProgramBatches);
+
+      for (const linked of root.linkedBatches) {
+        programTitleById.set(linked.program.id, linked.program.title);
+        const linkedProgramBatches = batchIdsByProgram.get(linked.programId) ?? [];
+        linkedProgramBatches.push(linked.id);
+        batchIdsByProgram.set(linked.programId, linkedProgramBatches);
+      }
     }
 
-    const programTitleById = new Map(programs.map((program) => [program.id, program.title]));
-    const trainees: Array<TraineeRosterRow & { program: { id: string; title: string } }> = [];
+    const trainees: Array<
+      TraineeRosterRow & {
+        program: { id: string; title: string };
+        batchFamily: { id: string; name: string } | null;
+      }
+    > = [];
 
-    for (const programId of targetProgramIds) {
-      const roster = await this.buildRoster(programId);
+    for (const [programId, batchIds] of batchIdsByProgram) {
+      const roster = await this.buildRoster(programId, undefined, { batchIds });
       for (const row of roster.trainees) {
+        const family = row.batch ? familyByEnrollmentBatch.get(row.batch.id) ?? null : null;
         trainees.push({
           ...row,
           program: { id: programId, title: programTitleById.get(programId) ?? "Unknown" },
+          batchFamily: family,
         });
       }
     }
@@ -174,11 +241,15 @@ export const enrollmentService = {
       if (byName !== 0) {
         return byName;
       }
-      return left.program.title.localeCompare(right.program.title);
+      const leftBatch = left.batchFamily?.name ?? left.batch?.name ?? "";
+      const rightBatch = right.batchFamily?.name ?? right.batch?.name ?? "";
+      return leftBatch.localeCompare(rightBatch);
     });
 
     return {
-      programs,
+      batches,
+      // Kept for older clients; filter UI now uses batches.
+      programs: [...new Map([...programTitleById].map(([id, title]) => [id, { id, title }])).values()],
       trainees,
       counts: traineeRosterCounts(trainees),
     };

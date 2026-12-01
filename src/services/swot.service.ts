@@ -61,6 +61,13 @@ function parseSave(body: unknown): SaveSwotInput {
   return parsed.data;
 }
 
+function isTrainerOnBatch(userId: string, batch: {
+  createdByUserId: string;
+  trainers: Array<{ userId: string }>;
+}) {
+  return batch.createdByUserId === userId || batch.trainers.some((trainer) => trainer.userId === userId);
+}
+
 async function trainerCanAccessBatch(user: AuthUser, batchId: string) {
   const batch = await prisma.programBatch.findUnique({
     where: { id: batchId },
@@ -70,6 +77,13 @@ async function trainerCanAccessBatch(user: AuthUser, batchId: string) {
       createdByUserId: true,
       program: { select: { id: true, title: true } },
       trainers: { select: { userId: true } },
+      linkedFrom: {
+        select: {
+          id: true,
+          createdByUserId: true,
+          trainers: { select: { userId: true } },
+        },
+      },
     },
   });
   if (!batch) {
@@ -78,8 +92,10 @@ async function trainerCanAccessBatch(user: AuthUser, batchId: string) {
   if (user.role === Role.SUPER_ADMIN || user.role === Role.ADMIN) {
     return batch;
   }
+  // Match trainee roster access: assignment on the course batch OR its root family batch.
   const assigned =
-    batch.createdByUserId === user.id || batch.trainers.some((trainer) => trainer.userId === user.id);
+    isTrainerOnBatch(user.id, batch) ||
+    (batch.linkedFrom ? isTrainerOnBatch(user.id, batch.linkedFrom) : false);
   if (!assigned) {
     throw ApiError.forbidden("Only trainers assigned to this batch can view or edit its SWOT.");
   }
@@ -107,7 +123,14 @@ async function accessibleBatches(user: AuthUser, traineeId: string) {
           id: true,
           name: true,
           createdByUserId: true,
-          linkedFrom: { select: { id: true, name: true } },
+          linkedFrom: {
+            select: {
+              id: true,
+              name: true,
+              createdByUserId: true,
+              trainers: { select: { userId: true } },
+            },
+          },
           program: { select: { id: true, title: true } },
           trainers: { select: { userId: true } },
         },
@@ -121,7 +144,8 @@ async function accessibleBatches(user: AuthUser, traineeId: string) {
         return true;
       }
       return (
-        row.batch.createdByUserId === user.id || row.batch.trainers.some((trainer) => trainer.userId === user.id)
+        isTrainerOnBatch(user.id, row.batch) ||
+        (row.batch.linkedFrom ? isTrainerOnBatch(user.id, row.batch.linkedFrom) : false)
       );
     })
     .map((row) => ({
@@ -159,7 +183,10 @@ export const swotService = {
     if (batches.length === 0) {
       throw ApiError.forbidden("Only trainers assigned to this trainee's batch can view SWOT.");
     }
-    const requested = batchIdRaw ? batches.find((row) => row.id === batchIdRaw) : undefined;
+    // Accept either a course-batch id or the root family id from the trainees roster.
+    const requested = batchIdRaw
+      ? batches.find((row) => row.id === batchIdRaw || row.rootBatchId === batchIdRaw)
+      : undefined;
     if (batchIdRaw && !requested) {
       await trainerCanAccessBatch(user, batchIdRaw);
       throw ApiError.notFound("That trainee is not enrolled in this batch.");

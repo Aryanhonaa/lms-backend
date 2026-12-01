@@ -769,9 +769,7 @@ export const assessmentService = {
   async gradingCount(user: AuthUser) {
     const programIds = await programService.listProgramIdsForTrainer(user.id);
     const quizzes = await assessmentRepository.countPendingReviewForPrograms(programIds);
-    const { givenAssignmentService } = await import("./given-assignment.service");
-    const assignments = await givenAssignmentService.pendingCount(user.id);
-    return { pending: quizzes + assignments };
+    return { pending: quizzes };
   },
 
   async getForTrainer(user: AuthUser, quizId: string, programIdRaw?: unknown, batchIdRaw?: unknown) {
