@@ -154,8 +154,6 @@ export const enrollmentLifecycleService = {
       include: { certificate: { select: { status: true } } },
     });
     const { familyFullyPassed } = await import("./batch-family.service");
-    const overrideReason = input.overrideReason?.trim() ?? "";
-    const superAdmin = user.role === "SUPER_ADMIN";
     const eligible = [];
     for (const row of rows) {
       if (isExitedEnrollment(row.status)) {
@@ -164,18 +162,10 @@ export const enrollmentLifecycleService = {
       const passed = await familyFullyPassed(row.userId, row.batchId);
       if (passed) {
         eligible.push(row);
-        continue;
-      }
-      if (superAdmin && overrideReason.length >= 8) {
-        eligible.push(row);
       }
     }
     if (eligible.length === 0) {
-      throw ApiError.badRequest(
-        superAdmin
-          ? "Add an override reason of at least 8 characters to hand over a trainee who has not completed every course."
-          : "Hand over only after the trainee completes every course in this batch.",
-      );
+      throw ApiError.badRequest("Hand over only after the trainee completes every course in this batch.");
     }
     await prisma.enrollment.updateMany({
       where: { id: { in: eligible.map((row) => row.id) } },
@@ -186,7 +176,7 @@ export const enrollmentLifecycleService = {
         traineeIds: [...new Set(eligible.map((row) => row.userId))],
         batchId,
         teamLeadId: team.teamLead.id,
-        overrideReason,
+        overrideReason: "",
       });
     }
     return {

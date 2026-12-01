@@ -180,6 +180,9 @@ export const userService = {
     const password = input.password?.trim();
     const passwordHash = password ? await hashPassword(password) : undefined;
     const superAdmin = actor.role === Role.SUPER_ADMIN;
+    const canSetActive =
+      superAdmin ||
+      (actor.role === Role.ADMIN && (target.role === Role.TRAINER || target.role === Role.TRAINEE));
 
     const teamName = target.role === Role.TEAM_LEAD ? input.teamName?.trim() ?? "" : "";
     if (target.role === Role.TEAM_LEAD && !teamName) {
@@ -192,10 +195,13 @@ export const userService = {
           name: input.name.trim(),
           email: normalizedEmail,
           passwordHash,
-          isActive: superAdmin ? input.isActive : undefined,
+          isActive: canSetActive && input.isActive !== undefined ? input.isActive : undefined,
           canHandOver: superAdmin && target.role === Role.ADMIN ? input.canHandOver : undefined,
         }),
       );
+      if (canSetActive && input.isActive === false) {
+        await prisma.session.deleteMany({ where: { userId } });
+      }
       if (target.role === Role.TEAM_LEAD) {
         const linked = await linkTeamLead(userId, teamName);
         return { ...saved, teamName: linked };

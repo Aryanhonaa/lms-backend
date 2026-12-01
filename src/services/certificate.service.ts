@@ -30,9 +30,17 @@ function normalizeCertificateId(value: string): string {
   return value.trim().toUpperCase().replace(/\s+/g, "");
 }
 
+export function canonicalAppOrigin(publicUrl = env.publicUrl, corsOrigin = env.corsOrigin): string {
+  const source = publicUrl.trim() || corsOrigin;
+  const first = source
+    .split(",")
+    .map((part) => part.trim())
+    .find((part) => part.length > 0);
+  return (first ?? "").replace(/\/$/, "");
+}
+
 function verificationUrl(certificateId: string): string {
-  const origin = env.publicUrl || env.corsOrigin;
-  return `${origin.replace(/\/$/, "")}/verify?id=${encodeURIComponent(certificateId)}`;
+  return `${canonicalAppOrigin()}/verify?id=${encodeURIComponent(certificateId)}`;
 }
 
 export type PendingCourseReview = {

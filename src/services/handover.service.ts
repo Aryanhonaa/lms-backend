@@ -52,16 +52,8 @@ export async function handoverEligibility(traineeId: string, batchId: string) {
   const coursesComplete = memberIds.every((id) =>
     active.some((row) => row.batchId === id && row.courseOutcome === CourseOutcome.PASSED),
   );
-  const batchComplete = Boolean(batch.actualCompletionDate);
-  const alreadyHandedInTracker = active.some((row) => row.handedOverAt);
-  const eligible = coursesComplete || batchComplete || alreadyHandedInTracker;
-  const reason = eligible
-    ? coursesComplete
-      ? "Completed every assigned course."
-      : batchComplete
-        ? "Batch is marked completed."
-        : "Already handed over in the batch tracker."
-    : "Training is not complete for every assigned course.";
+  const eligible = coursesComplete;
+  const reason = eligible ? "Completed every assigned course." : "Training is not complete for every assigned course.";
   return { eligible, reason, batch, enrollments };
 }
 
@@ -136,7 +128,7 @@ export const handoverService = {
   ) {
     const lead = await prisma.user.findUnique({
       where: { id: input.teamLeadId },
-      select: { id: true, role: true, isActive: true },
+      select: { id: true, role: true, isActive: true, ledTeam: { select: { name: true, isActive: true } } },
     });
     if (!lead || lead.role !== Role.TEAM_LEAD || !lead.isActive) {
       return { delivered: 0 };
@@ -152,6 +144,8 @@ export const handoverService = {
       where: { id: { in: input.traineeIds }, role: Role.TRAINEE },
       select: { id: true, name: true },
     });
+    const teamName = lead.ledTeam?.isActive ? lead.ledTeam.name : null;
+    const note = teamName ? `Handed over to ${teamName}.` : "Handed over to the team.";
     let delivered = 0;
     for (const trainee of trainees) {
       const existing = await prisma.traineeHandover.findFirst({
@@ -166,8 +160,8 @@ export const handoverService = {
           batchId: batch.id,
           teamLeadId: lead.id,
           handedOverById: actor.id,
-            notes: "Handed over with the sales team.",
-            overrideReason: input.overrideReason?.trim() ?? "",
+            notes: note,
+            overrideReason: "",
           },
         });
       await writeAudit({
@@ -176,7 +170,7 @@ export const handoverService = {
         traineeId: trainee.id,
         batchId: batch.id,
         teamLeadId: lead.id,
-        notes: "Handed over with the sales team.",
+        notes: note,
         reason: input.overrideReason?.trim() ?? "",
       });
       await notifyTeamLead(lead.id, trainee.name, batch.name, trainee.id);
@@ -221,10 +215,8 @@ export const handoverService = {
       }
       const check = await handoverEligibility(traineeId, input.batchId);
       if (!check.eligible) {
-        if (record.role !== Role.SUPER_ADMIN || overrideReason.length < 8) {
-          skipped.push({ traineeId, reason: check.reason });
-          continue;
-        }
+        skipped.push({ traineeId, reason: check.reason });
+        continue;
       }
       const existing = await prisma.traineeHandover.findFirst({
         where: { traineeId, batchId: input.batchId, status: HandoverStatus.ACTIVE },

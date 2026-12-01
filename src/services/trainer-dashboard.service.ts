@@ -4,6 +4,8 @@ import {
   ProgramStatus,
 } from "../generated/prisma";
 import { prisma } from "../config/prisma";
+import { assessmentRepository } from "../repositories/assessment.repository";
+import { givenAssignmentService } from "./given-assignment.service";
 import { calendarService, type CalendarEventType } from "./calendar.service";
 import { programService } from "./program.service";
 import type { AuthUser } from "../types";
@@ -97,7 +99,7 @@ export const trainerDashboardService = {
     const now = new Date();
 
     const [statisticsResult, programsResult, batchesResult, upcomingResult, submissionsResult, attentionResult] = await Promise.all([
-      settled(loadStatistics(programIds)),
+      settled(loadStatistics(user.id, programIds)),
       settled(loadPrograms(programIds)),
       settled(loadBatches(user.id)),
       settled(loadUpcoming(user, now, end)),
@@ -244,7 +246,7 @@ export const trainerDashboardService = {
   },
 };
 
-async function loadStatistics(programIds: string[]) {
+async function loadStatistics(userId: string, programIds: string[]) {
   if (programIds.length === 0) {
     return {
       programs: { total: 0, active: 0 },
@@ -255,7 +257,7 @@ async function loadStatistics(programIds: string[]) {
     };
   }
 
-  const [totalPrograms, activePrograms, traineeRows, pendingReviews, pendingSubmissions] = await Promise.all([
+  const [totalPrograms, activePrograms, traineeRows, pendingReviews, quizPending, givenPending] = await Promise.all([
     prisma.program.count({ where: { id: { in: programIds } } }),
     prisma.program.count({ where: { id: { in: programIds }, status: { in: ACTIVE_PROGRAM } } }),
     prisma.enrollment.findMany({
@@ -266,12 +268,8 @@ async function loadStatistics(programIds: string[]) {
     prisma.interventionFlag.count({
       where: { programId: { in: programIds }, status: InterventionStatus.OPEN },
     }),
-    prisma.assignmentSubmission.count({
-      where: {
-        status: AssignmentSubmissionStatus.SUBMITTED,
-        assignment: { day: { week: { programId: { in: programIds } } } },
-      },
-    }),
+    assessmentRepository.countPendingReviewForPrograms(programIds),
+    givenAssignmentService.pendingCount(userId),
   ]);
 
   return {
@@ -279,7 +277,7 @@ async function loadStatistics(programIds: string[]) {
     trainees: { total: traineeRows.length },
     pendingReviews: { total: pendingReviews },
     upcomingAssessments: { total: 0 },
-    pendingSubmissions: { total: pendingSubmissions },
+    pendingSubmissions: { total: quizPending + givenPending },
     batches: { total: 0, ongoing: 0 },
   };
 }

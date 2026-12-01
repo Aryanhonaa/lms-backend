@@ -228,7 +228,10 @@ export const teamLeadService = {
       handover: {
         id: handover.id,
         handedOverAt: handover.handedOverAt.toISOString(),
-        notes: handover.notes,
+        notes:
+          handover.notes === "Handed over with the sales team."
+            ? `Handed over to ${(await prisma.team.findFirst({ where: { teamLeadId: user.id, isActive: true }, select: { name: true } }))?.name ?? "your team"}.`
+            : handover.notes,
       },
       batches: other.map((row) => row.batch),
       batch: {

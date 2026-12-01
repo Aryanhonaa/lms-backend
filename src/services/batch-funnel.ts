@@ -167,7 +167,7 @@ export function classifyTrainee(
     appeared,
     certified,
     handedOver,
-    countsNow: Boolean(batch.startYmd && batch.startYmd <= todayYmd && trainee.joinedYmd <= todayYmd),
+    countsNow: Boolean(batch.startYmd && batch.startYmd <= todayYmd),
   };
 }
 
@@ -184,7 +184,7 @@ export function summarizeFunnel(rows: ClassifiedTrainee[], day7Locked: boolean):
   const day7Hc = actualHc - hrAttrition - earlyExits;
   const appeared = count((row) => row.appeared);
   const certified = count((row) => row.certified);
-  const handover = count((row) => row.handedOver);
+  const handover = count((row) => row.handedOver && row.certified);
   return {
     actualHc,
     joinedLate: count((row) => row.joinedLate),
@@ -202,7 +202,7 @@ export function summarizeFunnel(rows: ClassifiedTrainee[], day7Locked: boolean):
     certifiedPct: percent(certified, appeared),
     handover,
     handoverPct: percent(handover, certified),
-    handoverPending: certified - handover,
+    handoverPending: Math.max(0, certified - handover),
     throughputPct: percent(certified, day7Hc),
   };
 }
@@ -231,7 +231,7 @@ export function combineFunnels(funnels: BatchFunnel[]): BatchFunnel {
     certifiedPct: percent(certified, appeared),
     handover,
     handoverPct: percent(handover, certified),
-    handoverPending: certified - handover,
+    handoverPending: Math.max(0, certified - handover),
     throughputPct: percent(certified, day7Hc),
   };
 }

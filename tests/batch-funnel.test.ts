@@ -131,6 +131,11 @@ describe("trainee classification", () => {
     expect(row.handedOver).toBe(true);
     expect(row.stage).toBe("HANDED_OVER");
   });
+
+  it("counts an enrolled trainee once the batch has started, even if the join date is later", () => {
+    const row = classifyTrainee(trainee({ joinedYmd: "2026-12-01" }), batch, saturdaysOff, today);
+    expect(row.countsNow).toBe(true);
+  });
 });
 
 describe("batch funnel", () => {
@@ -163,6 +168,16 @@ describe("batch funnel", () => {
       throughputPct: 66.7,
       examPending: 1,
     });
+  });
+
+  it("does not let a non-certified handover make Handover Pending negative", () => {
+    const funnel = summarizeFunnel(
+      [classifyTrainee(trainee({ teamLeadHandover: true }), batch, saturdaysOff, today)],
+      false,
+    );
+    expect(funnel.certified).toBe(0);
+    expect(funnel.handover).toBe(0);
+    expect(funnel.handoverPending).toBe(0);
   });
 
   it("recomputes percentages from summed counts across batches", () => {

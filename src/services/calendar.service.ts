@@ -381,8 +381,10 @@ async function filtersForPrograms(programIds: string[]): Promise<TrainerCalendar
   return { courses, batches, trainees };
 }
 
-export const calendarService = {
-  async listForUser(user: AuthUser) {
+const calendarCache = new Map<string, { at: number; value: Awaited<ReturnType<typeof loadCalendar>> }>();
+const CALENDAR_TTL_MS = 20_000;
+
+async function loadCalendar(user: AuthUser) {
     if (user.role === "TRAINEE") {
       await enrollmentService.ensureVisibleEnrollments(user.id);
       const enrollments = await enrollmentRepository.findByUser(user.id);
@@ -429,5 +431,16 @@ export const calendarService = {
       givenAssignmentService.calendarEvents(user),
     ]);
     return { events: withHolidays([...events, ...activities, ...given], holidays), filters };
+}
+
+export const calendarService = {
+  async listForUser(user: AuthUser) {
+    const hit = calendarCache.get(user.id);
+    if (hit && Date.now() - hit.at < CALENDAR_TTL_MS) {
+      return hit.value;
+    }
+    const value = await loadCalendar(user);
+    calendarCache.set(user.id, { at: Date.now(), value });
+    return value;
   },
 };

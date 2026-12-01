@@ -443,6 +443,25 @@ describe("user account updates", () => {
     expect((await request(app).post("/api/v1/auth/login").send({ email: nextEmail, password: updatePassword })).status).toBe(200);
   });
 
+  it("lets a super admin deactivate a trainee and blocks that login", async () => {
+    const superCookie = await login(updateAccounts.superAdmin.email);
+    const trainee = await prisma.user.findUniqueOrThrow({ where: { email: `updated.trainee.${updateSuffix}@lms.local` } });
+    const response = await request(app)
+      .post(`/api/v1/admin/users/${trainee.id}/update`)
+      .set("Cookie", superCookie)
+      .send({ name: trainee.name, email: trainee.email, isActive: false });
+    expect(response.status).toBe(200);
+    expect(response.body.data.user.isActive).toBe(false);
+    const loginAttempt = await request(app)
+      .post("/api/v1/auth/login")
+      .send({ email: trainee.email, password: updatePassword });
+    expect(loginAttempt.status).toBe(401);
+    await request(app)
+      .post(`/api/v1/admin/users/${trainee.id}/update`)
+      .set("Cookie", superCookie)
+      .send({ name: trainee.name, email: trainee.email, isActive: true });
+  });
+
   it("lets an admin update a trainer without changing the password when omitted", async () => {
     const adminCookie = await login(updateAccounts.admin.email);
     const trainer = await prisma.user.findUniqueOrThrow({ where: { email: updateAccounts.trainer.email } });
