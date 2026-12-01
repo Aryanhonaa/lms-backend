@@ -24,7 +24,6 @@ import {
   type BatchTrainingStatus,
 } from "./batch-funnel";
 import { enrollmentActivity, enrollmentActivityCount } from "./enrollment-activity";
-import { programService } from "./program.service";
 import { workCalendarService } from "./work-calendar.service";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
@@ -146,14 +145,10 @@ async function scopeWhere(user: AuthUser): Promise<Prisma.ProgramBatchWhereInput
   if (user.role !== Role.TRAINER) {
     throw ApiError.forbidden();
   }
-  const programIds = await programService.listProgramIdsForTrainer(user.id);
+  // Trainers only see batches they created or were assigned to as co-trainers.
   return {
     linkedFromBatchId: null,
-    OR: [
-      { programId: { in: programIds } },
-      { trainers: { some: { userId: user.id } } },
-      { createdByUserId: user.id },
-    ],
+    OR: [{ trainers: { some: { userId: user.id } } }, { createdByUserId: user.id }],
   };
 }
 
