@@ -66,10 +66,9 @@ export const env = {
   databaseUrl,
   jwtSecret: required("JWT_SECRET"),
   corsOrigin: required("CORS_ORIGIN"),
+  // Absolute origin for uploaded files and certificates. Session cookie security
+  // is decided per request in sessionCookieSecure, not from this value alone.
   publicUrl: process.env.LMS_PUBLIC_URL?.replace(/\/$/, "") || "",
-  cookieSecure:
-    process.env.COOKIE_SECURE === "true" ||
-    (process.env.LMS_PUBLIC_URL ?? "").trim().toLowerCase().startsWith("https://"),
   storageProvider: storage.storageProvider,
   r2: storage.r2,
   signedUrlExpiresSeconds: optionalNumber("R2_SIGNED_URL_EXPIRES_SECONDS", 15 * 60),

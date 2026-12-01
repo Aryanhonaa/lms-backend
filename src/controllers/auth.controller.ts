@@ -20,7 +20,7 @@ export const authController = {
   async login(req: Request, res: Response): Promise<void> {
     const { email, password } = req.body as { email: string; password: string };
     const { user, token } = await authService.login(email, password);
-    setSessionCookie(res, token);
+    setSessionCookie(res, token, req);
     sendSuccess(res, { user });
   },
 
@@ -30,7 +30,7 @@ export const authController = {
     } catch {
       // The cookie is cleared either way.
     }
-    clearSessionCookie(res);
+    clearSessionCookie(res, req);
     sendSuccess(res, { loggedOut: true });
   },
 
