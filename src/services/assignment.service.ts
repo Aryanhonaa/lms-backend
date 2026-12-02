@@ -1,5 +1,6 @@
 import { AssignmentStatus, AssignmentSubmissionStatus } from "../generated/prisma";
 import { env } from "../config/env";
+import { prisma } from "../config/prisma";
 import { assignmentSubmissionRepository } from "../repositories/assignment-submission.repository";
 import { contentAttachmentRepository } from "../repositories/content-attachment.repository";
 import { announcementRepository } from "../repositories/engagement.repository";
@@ -313,6 +314,19 @@ export const assignmentService = {
     }
 
     await progressService.recomputeEnrollment(view.enrollment.id);
+    if (submitting) {
+      const notifyBatchId = catalog.assignment.batchId ?? batchId;
+      if (notifyBatchId) {
+        await notifyTrainersOfCourseSubmission({
+          assignmentId: assignment.id,
+          assignmentTitle: assignment.title,
+          programId: programIdFromAssignment(assignment),
+          programTitle: assignment.day.week.program.title,
+          batchId: notifyBatchId,
+          traineeName: user.name,
+        });
+      }
+    }
     const next = await catalogForAssignment(user, assignment, batchId);
     return { submission: toAttemptPayload(assignment, saved), catalog: next };
   },
@@ -445,6 +459,83 @@ export const assignmentService = {
       buffer,
       fileName: safeDownloadName(file.fileName),
       mimeType: file.mimeType || "application/octet-stream",
+    };
+  },
+
+  async pendingCount(user: AuthUser) {
+    const programIds = await programService.listProgramIdsForTrainer(user.id);
+    if (programIds.length === 0) {
+      return 0;
+    }
+    return prisma.assignmentSubmission.count({
+      where: {
+        status: AssignmentSubmissionStatus.SUBMITTED,
+        assignment: { day: { week: { programId: { in: programIds } } } },
+      },
+    });
+  },
+
+  async reviewQueue(user: AuthUser) {
+    const programIds = await programService.listProgramIdsForTrainer(user.id);
+    if (programIds.length === 0) {
+      return { total: 0, submissions: [] as Array<Record<string, unknown>> };
+    }
+    const rows = await prisma.assignmentSubmission.findMany({
+      where: {
+        status: AssignmentSubmissionStatus.SUBMITTED,
+        assignment: { day: { week: { programId: { in: programIds } } } },
+      },
+      include: {
+        assignment: {
+          select: {
+            id: true,
+            title: true,
+            maxScore: true,
+            day: {
+              select: {
+                title: true,
+                week: {
+                  select: {
+                    title: true,
+                    program: { select: { id: true, title: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        enrollment: {
+          select: {
+            batchId: true,
+            batch: { select: { id: true, name: true } },
+            user: { select: { id: true, name: true, email: true, avatarUrl: true } },
+          },
+        },
+      },
+      orderBy: { submittedAt: "asc" },
+      take: 80,
+    });
+    return {
+      total: rows.length,
+      submissions: rows.map((row) => ({
+        id: row.id,
+        assignmentId: row.assignment.id,
+        title: row.assignment.title,
+        maxScore: row.assignment.maxScore,
+        programId: row.assignment.day.week.program.id,
+        programTitle: row.assignment.day.week.program.title,
+        location: `${row.assignment.day.week.title} · ${row.assignment.day.title}`,
+        batch: row.enrollment.batch,
+        trainee: row.enrollment.user,
+        submittedAt: row.submittedAt?.toISOString() ?? row.createdAt.toISOString(),
+        isLate: row.isLate,
+        status: row.status,
+        source: "COURSE" as const,
+        type: "ASSIGNMENT" as const,
+        href: `/trainer/assignments/${row.assignment.id}?programId=${encodeURIComponent(
+          row.assignment.day.week.program.id,
+        )}&batchId=${encodeURIComponent(row.enrollment.batchId)}&open=${encodeURIComponent(row.enrollment.user.id)}`,
+      })),
     };
   },
 
@@ -618,11 +709,14 @@ export const assignmentService = {
       const program = submission.assignment.day.week.program;
       const comment = (input.comment ?? "").trim();
       const title = submission.assignment.title;
+      const href = `/trainee/assignments/${submission.assignment.id}?batchId=${encodeURIComponent(submission.enrollment.batchId)}&focus=feedback`;
       await announcementRepository.create({
         title: `Changes requested: ${title}`,
-        body: comment
-          ? `Your trainer asked you to update “${title}” in ${program.title}. Open the assignment to resubmit.\n\nFeedback:\n${comment}`
-          : `Your trainer asked you to update “${title}” in ${program.title}. Open the assignment to resubmit.`,
+        body: `${
+          comment
+            ? `Your trainer asked you to update “${title}” in ${program.title}.\n\nFeedback:\n${comment}`
+            : `Your trainer asked you to update “${title}” in ${program.title}.`
+        }\n\nOpen the assignment to revise and resubmit.\n\n[[action:${href}]]`,
         audience: "TRAINEES_SELECTED",
         programId: program.id,
         batchId: submission.enrollment.batchId,
@@ -641,3 +735,38 @@ export const assignmentService = {
     };
   },
 };
+
+async function notifyTrainersOfCourseSubmission(input: {
+  assignmentId: string;
+  assignmentTitle: string;
+  programId: string;
+  programTitle: string;
+  batchId: string;
+  traineeName: string;
+}) {
+  const [programTrainers, batchTrainers, batch] = await Promise.all([
+    prisma.programTrainer.findMany({ where: { programId: input.programId }, select: { userId: true } }),
+    prisma.batchTrainer.findMany({ where: { batchId: input.batchId }, select: { userId: true } }),
+    prisma.programBatch.findUnique({ where: { id: input.batchId }, select: { name: true } }),
+  ]);
+  const recipientIds = new Set<string>([
+    ...programTrainers.map((row) => row.userId),
+    ...batchTrainers.map((row) => row.userId),
+  ]);
+  if (recipientIds.size === 0) {
+    return;
+  }
+  const href = `/trainer/assignments/${input.assignmentId}?programId=${encodeURIComponent(
+    input.programId,
+  )}&batchId=${encodeURIComponent(input.batchId)}`;
+  await prisma.userNotice.createMany({
+    data: [...recipientIds].map((userId) => ({
+      userId,
+      title: `${input.traineeName} submitted: ${input.assignmentTitle}`,
+      body: `${input.traineeName} sent course homework for review.`,
+      href,
+      batchName: batch?.name ?? null,
+      programTitle: input.programTitle,
+    })),
+  });
+}

@@ -47,9 +47,19 @@ export const gradeGivenSubmissionSchema = z.object({
   feedback: z.string().trim().max(8000).optional().default(""),
 });
 
+const givenFileRefSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(800)
+  .refine(
+    (value) => /^https?:\/\//i.test(value) || value.startsWith("storage:"),
+    "File must be an uploaded document or an https link",
+  );
+
 export const submitGivenAssignmentSchema = z.object({
   text: z.string().trim().max(20000).optional().default(""),
-  fileUrls: z.array(z.string().trim().url().max(500)).max(5).optional().default([]),
+  fileUrls: z.array(givenFileRefSchema).max(5).optional().default([]),
   linkUrl: z.string().trim().max(500).optional().default(""),
 });
 

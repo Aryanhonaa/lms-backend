@@ -64,6 +64,14 @@ export const assignmentController = {
     );
   },
 
+  async reviewQueue(req: Request, res: Response) {
+    sendSuccess(res, await assignmentService.reviewQueue(req.user!));
+  },
+
+  async pendingCount(req: Request, res: Response) {
+    sendSuccess(res, { pending: await assignmentService.pendingCount(req.user!) });
+  },
+
   async getForTrainer(req: Request, res: Response) {
     sendSuccess(
       res,

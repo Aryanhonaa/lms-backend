@@ -94,8 +94,36 @@ async function answersVisibleForBatch(quizId: string, batchId: string | null | u
   if (!batchId) {
     return false;
   }
-  const release = await assessmentRepository.findAnswerRelease(quizId, batchId);
-  return Boolean(release?.answersVisible);
+  const direct = await assessmentRepository.findAnswerRelease(quizId, batchId);
+  if (direct?.answersVisible) {
+    return true;
+  }
+  // Also accept a release on the root family batch or a sibling course batch.
+  const batch = await prisma.programBatch.findUnique({
+    where: { id: batchId },
+    select: {
+      id: true,
+      linkedFromBatchId: true,
+      linkedBatches: { select: { id: true } },
+      linkedFrom: { select: { id: true, linkedBatches: { select: { id: true } } } },
+    },
+  });
+  if (!batch) {
+    return false;
+  }
+  const rootId = batch.linkedFromBatchId ?? batch.id;
+  const familyIds = [
+    rootId,
+    ...(batch.linkedFrom?.linkedBatches.map((row) => row.id) ?? batch.linkedBatches.map((row) => row.id)),
+  ].filter((id) => id !== batchId);
+  if (familyIds.length === 0) {
+    return false;
+  }
+  const familyRelease = await prisma.quizBatchAnswerRelease.findFirst({
+    where: { quizId, batchId: { in: familyIds }, answersVisible: true },
+    select: { id: true },
+  });
+  return Boolean(familyRelease);
 }
 
 function parseSnapshot(value: unknown): SnapshotItem[] {
@@ -941,11 +969,12 @@ export const assessmentService = {
 
     if (input.answersVisible) {
       const programTitle = programTitleFromQuiz(quiz);
+      const reviewHref = `/trainee/assessments/${quiz.id}?review=answers&batchId=${encodeURIComponent(scope.batchId)}`;
       await announcementRepository.create({
         title: `Answers available: ${quiz.title}`,
         body: `Your trainer released the answer review for “${quiz.title}”${
           programTitle ? ` in ${programTitle}` : ""
-        }. Open the quiz to see your answers, the correct answers, and marks for each question.\n\n[[action:/trainee/assessments/${quiz.id}?review=answers]]`,
+        }. Open the quiz to see your answers, the correct answers, and marks for each question.\n\n[[action:${reviewHref}]]`,
         audience: "PROGRAM",
         programId,
         batchId: scope.batchId,
@@ -1034,7 +1063,7 @@ export const assessmentService = {
         title: `${regrade ? "Grade updated" : "Graded"}: ${attempt.quiz.title}`,
         body: `${user.name} ${regrade ? "updated the grade for" : "graded"} “${attempt.quiz.title}”${
           programTitle ? ` in ${programTitle}` : ""
-        }. Your score is ${score}% (${passed ? "passed" : `pass mark ${attempt.quiz.passingScore}%`}).`,
+        }. Your score is ${score}% (${passed ? "passed" : `pass mark ${attempt.quiz.passingScore}%`}).\n\n[[action:/trainee/assessments/${attempt.quiz.id}]]`,
         audience: "TRAINEES_SELECTED",
         programId,
         batchId: attempt.enrollment.batchId,

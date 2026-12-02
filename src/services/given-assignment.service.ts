@@ -7,6 +7,9 @@ import {
   TrainerSubmissionType,
 } from "../generated/prisma";
 import { prisma } from "../config/prisma";
+import { fileStorage } from "../storage";
+import { assertUploadFile } from "../storage/file-types";
+import { assertSafeStorageKey } from "../storage/object-keys";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
 import type {
@@ -18,19 +21,38 @@ import type {
 import { batchService } from "./batch.service";
 
 const FILE_EXTENSIONS = ["pdf", "doc", "docx", "png", "jpg", "jpeg", "zip", "txt"];
+const STORAGE_PREFIX = "storage:";
 const KATHMANDU = "Asia/Kathmandu";
 
 type Attachment = { label: string; url: string };
 
 function kathmandu(value: Date | null): string {
   if (!value) {
-    return "no due date";
+    return "No due date set";
   }
   return new Intl.DateTimeFormat("en-GB", {
     timeZone: KATHMANDU,
     dateStyle: "medium",
     timeStyle: "short",
   }).format(value);
+}
+
+function assignmentNoticeBody(input: {
+  batchName: string;
+  dueAt: Date | null;
+  instructions?: string;
+  extra?: string;
+}) {
+  const lines = [`Batch: ${input.batchName}`, `Due: ${kathmandu(input.dueAt)}`];
+  const blurb = input.instructions?.replace(/\s+/g, " ").trim();
+  if (blurb) {
+    lines.push(blurb.length > 180 ? `${blurb.slice(0, 177)}…` : blurb);
+  }
+  if (input.extra) {
+    lines.push(input.extra);
+  }
+  lines.push("Open the assignment to view details and submit.");
+  return lines.join("\n");
 }
 
 function asAttachments(value: unknown): Attachment[] {
@@ -49,10 +71,64 @@ function asAttachments(value: unknown): Attachment[] {
   });
 }
 
+function isStoredFileRef(value: string): boolean {
+  return value.startsWith(STORAGE_PREFIX);
+}
+
+function parseStoredFileRef(value: string): { key: string; fileName: string } {
+  const raw = value.slice(STORAGE_PREFIX.length);
+  const pipe = raw.indexOf("|");
+  const keyPart = pipe >= 0 ? raw.slice(0, pipe) : raw;
+  const namePart = pipe >= 0 ? raw.slice(pipe + 1) : "";
+  const key = assertSafeStorageKey(keyPart);
+  let fileName = "Uploaded file";
+  if (namePart) {
+    try {
+      fileName = decodeURIComponent(namePart) || fileName;
+    } catch {
+      fileName = namePart;
+    }
+  } else {
+    fileName = key.split("/").pop() || fileName;
+  }
+  return { key, fileName };
+}
+
 function fileExtension(url: string): string {
   const path = url.split("?")[0] ?? url;
-  const part = path.split(".").pop()?.toLowerCase() ?? "";
+  const name = isStoredFileRef(path) ? parseStoredFileRef(path).fileName : path;
+  const part = name.split(".").pop()?.toLowerCase() ?? "";
   return part;
+}
+
+function fileRefFromKey(key: string, fileName: string): string {
+  return `${STORAGE_PREFIX}${key}|${encodeURIComponent(fileName)}`;
+}
+
+function displayNameFromFileRef(value: string): string {
+  if (isStoredFileRef(value)) {
+    return parseStoredFileRef(value).fileName;
+  }
+  try {
+    const parsed = new URL(value);
+    return parsed.pathname.split("/").filter(Boolean).pop() || value;
+  } catch {
+    return value;
+  }
+}
+
+function mimeFromExtension(ext: string): string {
+  const map: Record<string, string> = {
+    pdf: "application/pdf",
+    doc: "application/msword",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    zip: "application/zip",
+    txt: "text/plain",
+  };
+  return map[ext] ?? "application/octet-stream";
 }
 
 function assertSubmissionContent(type: TrainerSubmissionType, input: SubmitGivenAssignmentInput) {
@@ -63,8 +139,14 @@ function assertSubmissionContent(type: TrainerSubmissionType, input: SubmitGiven
     throw ApiError.badRequest("Link must start with http:// or https://");
   }
   for (const url of files) {
+    if (isStoredFileRef(url)) {
+      if (!FILE_EXTENSIONS.includes(fileExtension(url))) {
+        throw ApiError.badRequest(`Files must be one of: ${FILE_EXTENSIONS.join(", ")}`);
+      }
+      continue;
+    }
     if (!/^https?:\/\//i.test(url)) {
-      throw ApiError.badRequest("File links must start with http:// or https://");
+      throw ApiError.badRequest("Files must be uploaded here or linked with http:// or https://");
     }
     if (!FILE_EXTENSIONS.includes(fileExtension(url))) {
       throw ApiError.badRequest(`Files must be one of: ${FILE_EXTENSIONS.join(", ")}`);
@@ -74,13 +156,13 @@ function assertSubmissionContent(type: TrainerSubmissionType, input: SubmitGiven
     throw ApiError.badRequest("Add a written response before submitting.");
   }
   if (type === "FILE" && files.length === 0) {
-    throw ApiError.badRequest("Add at least one file link before submitting.");
+    throw ApiError.badRequest("Upload at least one file before submitting.");
   }
   if (type === "LINK" && !link) {
     throw ApiError.badRequest("Add a link before submitting.");
   }
   if (type === "ANY" && !text && !link && files.length === 0) {
-    throw ApiError.badRequest("Add a response, a file link, or a URL before submitting.");
+    throw ApiError.badRequest("Add a response, upload a file, or add a URL before submitting.");
   }
 }
 
@@ -249,8 +331,12 @@ export const givenAssignmentService = {
     });
     if (publishing) {
       await notifyTrainees({
-        title: `New assignment: ${created.title}`,
-        body: `Due ${kathmandu(created.dueAt)}.`,
+        title: `New trainer assignment: ${created.title}`,
+        body: assignmentNoticeBody({
+          batchName: batch.name,
+          dueAt: created.dueAt,
+          instructions: created.instructions,
+        }),
         href: `/trainee/assignments/given/${created.id}`,
         programId: created.programId,
         batchId: created.batchId,
@@ -302,7 +388,14 @@ export const givenAssignmentService = {
       status,
       assignment: {
         status: { in: ["PUBLISHED" as const, "CLOSED" as const] },
-        ...(mine ? { createdById: user.id } : {}),
+        ...(mine
+          ? {
+              OR: [
+                { createdById: user.id },
+                { batch: { trainers: { some: { userId: user.id } } } },
+              ],
+            }
+          : {}),
       },
     };
     const rows = await prisma.trainerAssignmentSubmission.findMany({
@@ -354,7 +447,16 @@ export const givenAssignmentService = {
 
   async pendingCount(trainerId: string) {
     return prisma.trainerAssignmentSubmission.count({
-      where: { status: "SUBMITTED", assignment: { createdById: trainerId, status: "PUBLISHED" } },
+      where: {
+        status: "SUBMITTED",
+        assignment: {
+          status: { in: ["PUBLISHED", "CLOSED"] },
+          OR: [
+            { createdById: trainerId },
+            { batch: { trainers: { some: { userId: trainerId } } } },
+          ],
+        },
+      },
     });
   },
 
@@ -395,13 +497,12 @@ export const givenAssignmentService = {
       },
       trainees: row.targets.map((target) => {
         const submission = byTrainee.get(target.traineeId);
+        // Keep SUBMITTED as reviewable even when late — LATE is only for overdue with no submission.
         const state = !submission
           ? row.dueAt && row.dueAt.getTime() < Date.now()
             ? "LATE"
             : "NOT_SUBMITTED"
-          : submission.isLate && submission.status === "SUBMITTED"
-            ? "LATE"
-            : submission.status;
+          : submission.status;
         return {
           trainee: target.trainee,
           state,
@@ -465,9 +566,17 @@ export const givenAssignmentService = {
     });
     if (publishing) {
       const targets = await prisma.trainerAssignmentTarget.findMany({ where: { assignmentId: id }, select: { traineeId: true } });
+      const batch = await prisma.programBatch.findUnique({
+        where: { id: updated.batchId },
+        select: { name: true },
+      });
       await notifyTrainees({
-        title: `New assignment: ${updated.title}`,
-        body: `Due ${kathmandu(updated.dueAt)}.`,
+        title: `New trainer assignment: ${updated.title}`,
+        body: assignmentNoticeBody({
+          batchName: batch?.name ?? "Your batch",
+          dueAt: updated.dueAt,
+          instructions: updated.instructions,
+        }),
         href: `/trainee/assignments/given/${updated.id}`,
         programId: updated.programId,
         batchId: updated.batchId,
@@ -522,9 +631,30 @@ export const givenAssignmentService = {
         gradedAt: new Date(),
       },
     });
+    const feedback = input.feedback.trim();
     await notifyTrainees({
-      title: input.action === "GRADE" ? `Graded: ${submission.assignment.title}` : `Returned: ${submission.assignment.title}`,
-      body: input.action === "GRADE" ? `Your mark is ${saved.marks ?? "—"}.` : "Your trainer asked you to update this assignment.",
+      title:
+        input.action === "GRADE"
+          ? `Graded trainer assignment: ${submission.assignment.title}`
+          : `Changes requested: ${submission.assignment.title}`,
+      body:
+        input.action === "GRADE"
+          ? [
+              `Your mark is ${saved.marks ?? "—"}${
+                submission.assignment.maxMarks != null ? ` / ${submission.assignment.maxMarks}` : ""
+              }.`,
+              feedback ? `Feedback: ${feedback}` : null,
+              "Open the assignment to review your result.",
+            ]
+              .filter(Boolean)
+              .join("\n")
+          : [
+              "Your trainer asked you to update this assignment and resubmit.",
+              feedback ? `Feedback: ${feedback}` : null,
+              "Open the assignment to make changes.",
+            ]
+              .filter(Boolean)
+              .join("\n"),
       href: `/trainee/assignments/given/${assignmentId}`,
       programId: submission.assignment.programId,
       batchId: submission.assignment.batchId,
@@ -618,6 +748,93 @@ export const givenAssignmentService = {
     };
   },
 
+  async uploadFile(user: AuthUser, assignmentId: string, file: Express.Multer.File) {
+    if (user.role !== "TRAINEE") {
+      throw ApiError.forbidden();
+    }
+    const view = await this.getForTrainee(user, assignmentId);
+    if (view.assignment.status !== "PUBLISHED") {
+      throw ApiError.badRequest("This assignment is closed.");
+    }
+    if (view.submission && view.submission.status !== "RETURNED_FOR_CHANGES") {
+      throw ApiError.badRequest("This assignment is already submitted.");
+    }
+    if (view.assignment.submissionType === "TEXT" || view.assignment.submissionType === "LINK") {
+      throw ApiError.badRequest("This assignment does not accept file uploads.");
+    }
+    const typeError = assertUploadFile({
+      fileName: file.originalname,
+      mimeType: file.mimetype,
+      size: file.size,
+      purpose: "SUBMISSION",
+    });
+    if (typeError) {
+      throw ApiError.badRequest(typeError);
+    }
+    const stored = await fileStorage.save(
+      {
+        buffer: file.buffer,
+        originalName: file.originalname,
+        mimeType: file.mimetype,
+        size: file.size,
+        folder: `given-submissions/${assignmentId}/${user.id}`,
+        visibility: "private",
+      },
+      "",
+    );
+    return {
+      file: {
+        url: fileRefFromKey(stored.key, file.originalname),
+        fileName: file.originalname,
+        mimeType: file.mimetype,
+        fileSize: file.size,
+      },
+    };
+  },
+
+  async openFile(user: AuthUser, assignmentId: string, fileRef: string) {
+    if (!isStoredFileRef(fileRef)) {
+      throw ApiError.badRequest("Not an uploaded assignment file.");
+    }
+    const { key, fileName } = parseStoredFileRef(fileRef);
+    if (!key.startsWith(`given-submissions/${assignmentId}/`)) {
+      throw ApiError.forbidden();
+    }
+
+    if (user.role === "TRAINEE") {
+      await this.getForTrainee(user, assignmentId);
+    } else if (user.role === "TRAINER" || user.role === "ADMIN") {
+      await this.getForTrainer(user, assignmentId);
+    } else {
+      throw ApiError.forbidden();
+    }
+
+    const mimeType = mimeFromExtension(fileExtension(fileRef));
+    const signed = await fileStorage.signedDownloadUrl(key, {
+      fileName,
+      mimeType,
+    });
+    if (signed) {
+      return {
+        strategy: "signed" as const,
+        url: signed,
+        fileName,
+        mimeType,
+      };
+    }
+
+    const buffer = await fileStorage.get(key);
+    if (!buffer) {
+      throw ApiError.notFound("File not found");
+    }
+    return {
+      strategy: "stream" as const,
+      buffer,
+      fileName,
+      mimeType,
+    };
+  },
+
   async submit(user: AuthUser, id: string, input: SubmitGivenAssignmentInput) {
     const view = await this.getForTrainee(user, id);
     if (view.assignment.status !== "PUBLISHED") {
@@ -669,7 +886,7 @@ export const givenAssignmentService = {
             status: "SUBMITTED",
           },
         });
-    await this.touchTrainerDigest(id);
+    await this.touchTrainerDigest(id, { id: user.id, name: user.name });
     return { submission: { id: saved.id, status: saved.status, isLate: saved.isLate } };
   },
 
@@ -715,7 +932,7 @@ export const givenAssignmentService = {
       await prisma.trainerAssignment.update({ where: { id: row.id }, data: { dueReminderSentAt: new Date() } });
       await notifyTrainees({
         title: `Due soon: ${row.title}`,
-        body: `Due ${kathmandu(row.dueAt)}.`,
+        body: `This trainer assignment is due ${kathmandu(row.dueAt)}.\nOpen it now so you can submit on time.`,
         href: `/trainee/assignments/given/${row.id}`,
         programId: row.programId,
         batchId: row.batchId,
@@ -725,35 +942,46 @@ export const givenAssignmentService = {
     }
   },
 
-  async touchTrainerDigest(assignmentId: string) {
+  async touchTrainerDigest(assignmentId: string, submittedBy?: { id: string; name: string }) {
     const assignment = await prisma.trainerAssignment.findUnique({
       where: { id: assignmentId },
-      include: { submissions: { where: { status: "SUBMITTED" }, select: { id: true } }, createdBy: { select: { id: true } } },
+      include: {
+        submissions: { where: { status: "SUBMITTED" }, select: { id: true } },
+        batch: { select: { id: true, name: true, trainers: { select: { userId: true } } } },
+        program: { select: { title: true } },
+      },
     });
     if (!assignment) {
       return;
     }
     const waiting = assignment.submissions.length;
-    const body = `${waiting} submission${waiting === 1 ? "" : "s"} waiting for review.\n\n[[action:/trainer/given-assignments/${assignment.id}]]`;
-    if (assignment.digestAnnouncementId) {
-      await prisma.announcement.update({
-        where: { id: assignment.digestAnnouncementId },
-        data: { title: `Submissions: ${assignment.title}`, body, updatedAt: new Date() },
-      }).catch(() => undefined);
-      return;
-    }
-    const notice = await prisma.announcement.create({
-      data: {
-        title: `Submissions: ${assignment.title}`,
+    const recipientIds = new Set<string>([
+      assignment.createdById,
+      ...assignment.batch.trainers.map((row) => row.userId),
+    ]);
+    const traineeLabel = submittedBy?.name?.trim() || "A trainee";
+    const title =
+      waiting === 1
+        ? `${traineeLabel} submitted: ${assignment.title}`
+        : `${waiting} submissions waiting: ${assignment.title}`;
+    const body =
+      waiting === 1
+        ? `${traineeLabel} sent work for review.`
+        : `${waiting} submissions are waiting for review on this assignment.`;
+    const href = `/trainer/given-assignments/${assignment.id}`;
+    const batchName = assignment.batch.name;
+    const programTitle = assignment.program?.title ?? null;
+
+    await prisma.userNotice.createMany({
+      data: [...recipientIds].map((userId) => ({
+        userId,
+        title,
         body,
-        audience: AnnouncementAudience.TRAINEES_SELECTED,
-        programId: assignment.programId,
-        batchId: assignment.batchId,
-        createdByUserId: assignment.createdById,
-        recipients: { create: [{ userId: assignment.createdById }] },
-      },
+        href,
+        batchName,
+        programTitle,
+      })),
     });
-    await prisma.trainerAssignment.update({ where: { id: assignment.id }, data: { digestAnnouncementId: notice.id } });
   },
 
   async calendarEvents(user: AuthUser) {

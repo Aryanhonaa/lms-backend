@@ -536,15 +536,15 @@ export const batchService = {
 
   async create(user: AuthUser, programId: string, input: BatchInput) {
     if (user.role !== Role.TRAINER) {
-      throw ApiError.forbidden();
+      throw ApiError.forbidden("Only trainers can create batches.");
     }
     const orderedProgramIds = [...new Set((input.programIds ?? []).filter(Boolean))];
     if (!orderedProgramIds.includes(programId)) {
       orderedProgramIds.unshift(programId);
     }
     const extraIds = orderedProgramIds.filter((id) => id !== programId);
+    // Catalog lists every approved course; membership is granted in applyTrainers on save.
     await assertBatchableProgram(programId);
-    await programService.requireTrainerOnProgram(user, programId);
     for (const extraId of extraIds) {
       await assertBatchableProgram(extraId);
     }

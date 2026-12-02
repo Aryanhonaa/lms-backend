@@ -152,6 +152,7 @@ adminRouter.get("/batches/:batchId/swot-status", asyncHandler(swotController.bat
 adminRouter.get("/programs", asyncHandler(programController.listForAdmin));
 adminRouter.get("/given-assignments", asyncHandler(givenAssignmentController.listForTrainer));
 adminRouter.get("/given-assignments/:id", asyncHandler(givenAssignmentController.getForTrainer));
+adminRouter.get("/given-assignments/:id/files", asyncHandler(givenAssignmentController.openFile));
 adminRouter.get("/programs/:programId", asyncHandler(programController.get));
 adminRouter.get("/programs/:programId/trainers", asyncHandler(programController.listTrainers));
 adminRouter.post(
@@ -250,19 +251,23 @@ trainerRouter.post(
 trainerRouter.get("/given-assignments", asyncHandler(givenAssignmentController.listForTrainer));
 trainerRouter.get("/given-assignments/roster", asyncHandler(givenAssignmentController.roster));
 trainerRouter.get("/given-assignments/review", asyncHandler(givenAssignmentController.reviewQueue));
+trainerRouter.get("/given-assignments/pending-count", asyncHandler(givenAssignmentController.pendingCount));
 trainerRouter.get("/given-assignments/:id", asyncHandler(givenAssignmentController.getForTrainer));
-trainerRouter.patch(
+trainerRouter.get("/given-assignments/:id/files", asyncHandler(givenAssignmentController.openFile));
+  trainerRouter.patch(
   "/given-assignments/:id",
   validateBody(updateGivenAssignmentSchema),
   asyncHandler(givenAssignmentController.update),
 );
 trainerRouter.delete("/given-assignments/:id", asyncHandler(givenAssignmentController.remove));
-trainerRouter.post(
+  trainerRouter.post(
   "/given-assignments/:id/submissions/:submissionId/grade",
   validateBody(gradeGivenSubmissionSchema),
   asyncHandler(givenAssignmentController.grade),
 );
 trainerRouter.get("/assignments", asyncHandler(assignmentController.listForTrainer));
+trainerRouter.get("/assignments/review", asyncHandler(assignmentController.reviewQueue));
+trainerRouter.get("/assignments/pending-count", asyncHandler(assignmentController.pendingCount));
 trainerRouter.get("/assignments/:id", asyncHandler(assignmentController.getForTrainer));
 trainerRouter.get(
   "/submissions/:id/files/:fileId",
@@ -380,6 +385,12 @@ traineeRouter.post(
 );
 traineeRouter.get("/given-assignments", asyncHandler(givenAssignmentController.listForTrainee));
 traineeRouter.get("/given-assignments/:id", asyncHandler(givenAssignmentController.getForTrainee));
+traineeRouter.post(
+  "/given-assignments/:id/files",
+  submissionUpload.single("file"),
+  asyncHandler(givenAssignmentController.uploadFile),
+);
+traineeRouter.get("/given-assignments/:id/files", asyncHandler(givenAssignmentController.openFile));
 traineeRouter.post(
   "/given-assignments/:id/submit",
   validateBody(submitGivenAssignmentSchema),

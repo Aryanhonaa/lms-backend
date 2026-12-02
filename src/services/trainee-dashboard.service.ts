@@ -337,18 +337,26 @@ async function loadPendingAssignments(user: AuthUser) {
       dueDate: row.assignment.dueDate ? new Date(row.assignment.dueDate).toISOString() : null,
       status: row.submission.status,
       isLate: Boolean(row.assignment.pastDue && row.submission.status !== "SUBMITTED"),
-      href: `/trainee/assignments/${row.assignment.id}`,
+      href: row.assignment.batchId
+        ? `/trainee/assignments/${row.assignment.id}?batchId=${encodeURIComponent(row.assignment.batchId)}`
+        : `/trainee/assignments/${row.assignment.id}`,
+      source: "COURSE" as const,
     }));
   const trainerRows = given.assignments
-    .filter((row) => row.status === "PUBLISHED" && (!row.submission || row.submission.status === "RETURNED_FOR_CHANGES"))
+    .filter(
+      (row) =>
+        row.status === "PUBLISHED" &&
+        (!row.submission || row.submission.status === "RETURNED_FOR_CHANGES"),
+    )
     .map((row) => ({
       id: row.id,
       title: row.title,
-      programTitle: row.program?.title ?? row.batch.name,
+      programTitle: row.program?.title ? `${row.batch.name} · ${row.program.title}` : row.batch.name,
       dueDate: row.dueAt,
       status: row.submission?.status ?? "NOT_STARTED",
       isLate: row.overdue,
       href: `/trainee/assignments/given/${row.id}`,
+      source: "TRAINER" as const,
     }));
   return [...trainerRows, ...courseRows].slice(0, 8);
 }
@@ -361,8 +369,10 @@ async function loadAnnouncements(user: AuthUser) {
     body: item.body,
     audience: item.audience,
     programTitle: item.program?.title ?? null,
+    batchName: item.batch?.name ?? null,
+    createdByName: item.createdBy?.name ?? null,
     createdAt: item.createdAt instanceof Date ? item.createdAt.toISOString() : String(item.createdAt),
-    href: "/trainee/announcements",
+    href: item.actionHref ?? "/trainee/announcements",
   }));
 }
 
@@ -437,35 +447,30 @@ async function loadAnswerReviews(userId: string) {
   });
 
   const rows = [];
-  const seenQuiz = new Set<string>();
+  const seen = new Set<string>();
   for (const release of releases) {
-    const quizProgramId =
-      release.quiz.programId ?? release.quiz.week?.programId ?? release.quiz.day?.week?.programId ?? null;
-    const attempt =
-      attempts.find(
-        (row) => row.quizId === release.quizId && quizProgramId !== null && row.enrollment.programId === quizProgramId,
-      ) ?? attempts.find((row) => row.quizId === release.quizId);
-    if (!attempt || seenQuiz.has(release.quizId)) {
+    const key = `${release.quizId}:${release.batchId}`;
+    if (seen.has(key)) {
       continue;
     }
-    seenQuiz.add(release.quizId);
-    const labeled = {
-      program: attempt.enrollment.program,
-      batch: attempt.enrollment.batch,
-    };
-    if (!labeled) {
+    // Must use the attempt from the same course batch the trainer released.
+    const attempt = attempts.find(
+      (row) => row.quizId === release.quizId && row.enrollment.batchId === release.batchId,
+    );
+    if (!attempt) {
       continue;
     }
+    seen.add(key);
     rows.push({
       quizId: release.quiz.id,
       title: release.quiz.title,
       kind: release.quiz.kind,
-      programTitle: labeled.program.title,
-      batchName: labeled.batch?.name ?? null,
+      programTitle: attempt.enrollment.program.title,
+      batchName: attempt.enrollment.batch?.name ?? byBatch.get(release.batchId)?.batch?.name ?? null,
       score: attempt.score === null ? null : Number(attempt.score),
       passed: attempt.passed,
       revealedAt: release.revealedAt?.toISOString() ?? null,
-      href: `/trainee/assessments/${release.quiz.id}?review=answers&batchId=${encodeURIComponent(attempt.enrollment.batchId)}`,
+      href: `/trainee/assessments/${release.quiz.id}?review=answers&batchId=${encodeURIComponent(release.batchId)}`,
     });
   }
   return rows.slice(0, 8);
