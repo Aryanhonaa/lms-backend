@@ -1,0 +1,58 @@
+name: lms-backend-staging
+
+# LMS backend staging on DigitalOcean staging-1. The frontend staging stack reaches it as
+# http://backend:5000 on the `lms-staging` network (https://lms-staging.salesradar.live).
+# Own Postgres (never production data). Settings: ~/secrets/lms-staging/backend.env, mounted
+# as /app/.env (LMS_DATABASE_URL points at the postgres service below). Deploy via deploy.sh.
+# NOTE: files go to the same R2 bucket as production for now (see deploy/README.md).
+
+x-backend: &backend
+  build: ../..
+  image: lms-backend-staging
+  volumes:
+    - ${STAGING_ENV_FILE:?set STAGING_ENV_FILE}:/app/.env:ro
+  depends_on:
+    postgres: { condition: service_healthy }
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: lms
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: lms
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lms -d lms"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    profiles: [jobs]
+    command: ["npx", "prisma", "migrate", "deploy"]
+
+  backend:
+    <<: *backend
+    networks:
+      default: {}
+      lms-staging: { aliases: [backend] }
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5000/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 10
+    mem_limit: 512m
+    restart: unless-stopped
+
+networks:
+  lms-staging:
+    external: true
+
+volumes:
+  postgres-data:

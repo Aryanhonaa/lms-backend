@@ -1,0 +1,12 @@
+.git
+node_modules
+dist
+src/generated
+uploads
+storage
+.env
+.env.*
+*.log
+login.json
+login.txt
+health.txt
