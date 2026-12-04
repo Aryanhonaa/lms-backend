@@ -157,11 +157,20 @@ export const assessmentRepository = {
     return counts;
   },
 
-  findAttemptsForQuiz(quizId: string, batchId?: string) {
+  findAttemptsForQuiz(quizId: string, batchId?: string, directEnrollmentIds: string[] = []) {
     return prisma.assessmentAttempt.findMany({
       where: {
         quizId,
-        ...(batchId ? { enrollment: { batchId } } : {}),
+        ...(batchId
+          ? {
+              enrollment: {
+                OR: [
+                  { batchId },
+                  ...(directEnrollmentIds.length > 0 ? [{ id: { in: directEnrollmentIds }, batchId: null }] : []),
+                ],
+              },
+            }
+          : {}),
       },
       include: {
         answers: true,
@@ -321,7 +330,13 @@ export const assessmentRepository = {
     });
   },
 
-  findGradingQueue(quizIds: string[], view: "pending" | "graded", gradedSince?: Date, batchId?: string) {
+  findGradingQueue(
+    quizIds: string[],
+    view: "pending" | "graded",
+    gradedSince?: Date,
+    batchId?: string,
+    directEnrollmentIds: string[] = [],
+  ) {
     if (quizIds.length === 0) {
       return Promise.resolve([]);
     }
@@ -329,7 +344,16 @@ export const assessmentRepository = {
       where: {
         quizId: { in: quizIds },
         status: { in: [AssessmentAttemptStatus.SUBMITTED, AssessmentAttemptStatus.TIMED_OUT] },
-        ...(batchId ? { enrollment: { batchId } } : {}),
+        ...(batchId
+          ? {
+              enrollment: {
+                OR: [
+                  { batchId },
+                  ...(directEnrollmentIds.length > 0 ? [{ id: { in: directEnrollmentIds }, batchId: null }] : []),
+                ],
+              },
+            }
+          : {}),
         ...(view === "pending"
           ? { needsReview: true }
           : { needsReview: false, gradedAt: { not: null, ...(gradedSince ? { gte: gradedSince } : {}) } }),

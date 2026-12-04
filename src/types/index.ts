@@ -14,4 +14,5 @@ export type AuthUser = {
   role: Role;
   avatarUrl: string | null;
   createdAt: Date;
+  teamName?: string | null;
 };

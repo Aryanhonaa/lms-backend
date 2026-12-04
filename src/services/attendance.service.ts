@@ -7,6 +7,7 @@ import { progressService } from "./progress.service";
 import type { AuthUser } from "../types";
 import { attendancePercentage } from "../utils/attendance-math";
 import { ApiError } from "../utils/api-error";
+import { isLearner } from "../utils/roles";
 import { isExitedEnrollment } from "../utils/enrollment-status";
 
 function person(user: { id: string; name: string; email: string }) {
@@ -154,7 +155,7 @@ export const attendanceService = {
   },
 
   async listForTrainee(user: AuthUser) {
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
 
@@ -198,7 +199,7 @@ export const attendanceService = {
       throw ApiError.notFound("Attendance record not found");
     }
 
-    if (user.role === "TRAINEE") {
+    if (isLearner(user.role)) {
       if (row.enrollment.user.id !== user.id) {
         throw ApiError.notFound("Attendance record not found");
       }

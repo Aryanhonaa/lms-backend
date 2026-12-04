@@ -36,6 +36,9 @@ async function requireEnrollmentAccess(user: AuthUser, enrollmentId: string) {
   if (!enrollment) {
     throw ApiError.notFound("Enrollment not found");
   }
+  if (!enrollment.batchId) {
+    throw ApiError.badRequest("Direct enrollments are not managed from a batch.");
+  }
   await batchService.requireBatchManage(user, enrollment.batchId);
   return enrollment;
 }
@@ -159,6 +162,9 @@ export const enrollmentLifecycleService = {
       if (isExitedEnrollment(row.status)) {
         continue;
       }
+      if (!row.batchId) {
+        continue;
+      }
       const passed = await familyFullyPassed(row.userId, row.batchId);
       if (passed) {
         eligible.push(row);
@@ -191,7 +197,9 @@ export const enrollmentLifecycleService = {
       where: { id: enrollment.id },
       data: { handedOverAt: null, teamId: null },
     });
-    await handoverService.revokeAccessForBatch(user, enrollment.userId, enrollment.batchId);
+    if (enrollment.batchId) {
+      await handoverService.revokeAccessForBatch(user, enrollment.userId, enrollment.batchId);
+    }
     return { updated: true };
   },
 };

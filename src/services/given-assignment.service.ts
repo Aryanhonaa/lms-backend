@@ -2,6 +2,7 @@ import {
   AnnouncementAudience,
   EnrollmentStatus,
   Prisma,
+  Role,
   TrainerAssignmentStatus,
   TrainerSubmissionStatus,
   TrainerSubmissionType,
@@ -10,6 +11,7 @@ import { prisma } from "../config/prisma";
 import { fileStorage } from "../storage";
 import { assertUploadFile } from "../storage/file-types";
 import { assertSafeStorageKey } from "../storage/object-keys";
+import { isLearner } from "../utils/roles";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
 import type {
@@ -19,6 +21,7 @@ import type {
   UpdateGivenAssignmentInput,
 } from "../validators/given-assignment.validators";
 import { batchService } from "./batch.service";
+import { programService } from "./program.service";
 
 const FILE_EXTENSIONS = ["pdf", "doc", "docx", "png", "jpg", "jpeg", "zip", "txt"];
 const STORAGE_PREFIX = "storage:";
@@ -38,12 +41,12 @@ function kathmandu(value: Date | null): string {
 }
 
 function assignmentNoticeBody(input: {
-  batchName: string;
+  audienceLabel: string;
   dueAt: Date | null;
   instructions?: string;
   extra?: string;
 }) {
-  const lines = [`Batch: ${input.batchName}`, `Due: ${kathmandu(input.dueAt)}`];
+  const lines = [input.audienceLabel, `Due: ${kathmandu(input.dueAt)}`];
   const blurb = input.instructions?.replace(/\s+/g, " ").trim();
   if (blurb) {
     lines.push(blurb.length > 180 ? `${blurb.slice(0, 177)}…` : blurb);
@@ -179,6 +182,23 @@ async function batchForTrainer(user: AuthUser, batchId: string) {
   return batch;
 }
 
+async function assertAssignmentAccess(
+  user: AuthUser,
+  assignment: { batchId: string | null; createdById: string },
+) {
+  if (user.role === "ADMIN" || user.role === "SUPER_ADMIN") {
+    return;
+  }
+  if (assignment.batchId) {
+    await batchForTrainer(user, assignment.batchId);
+    return;
+  }
+  if (assignment.createdById === user.id) {
+    return;
+  }
+  throw ApiError.forbidden();
+}
+
 async function trainerBatchIds(userId: string): Promise<string[]> {
   const [assigned, created] = await Promise.all([
     prisma.batchTrainer.findMany({ where: { userId }, select: { batchId: true } }),
@@ -199,7 +219,72 @@ async function enrolledIds(batchId: string, traineeIds?: string[]) {
   return [...new Set(rows.map((row) => row.userId))];
 }
 
-async function resolveTargets(batchId: string, target: CreateGivenAssignmentInput["target"]) {
+async function salesExecutiveIdsForTrainer(
+  trainerId: string,
+  programId?: string | null,
+  traineeIds?: string[],
+) {
+  const rows = await prisma.directEnrollmentTrainer.findMany({
+    where: {
+      trainerId,
+      enrollment: {
+        batchId: null,
+        status: { notIn: [EnrollmentStatus.REMOVED, EnrollmentStatus.WITHDRAWN, EnrollmentStatus.TERMINATED] },
+        ...(programId ? { programId } : {}),
+        ...(traineeIds ? { userId: { in: traineeIds } } : {}),
+        user: { role: Role.SALES_EXECUTIVE, isActive: true },
+      },
+    },
+    select: { enrollment: { select: { userId: true } } },
+  });
+  return [...new Set(rows.map((row) => row.enrollment.userId))];
+}
+
+async function assertTrainerProgramAccess(user: AuthUser, programId: string) {
+  const owned = await programService.listProgramIdsForTrainer(user.id);
+  if (owned.includes(programId)) {
+    return;
+  }
+  const direct = await prisma.directEnrollmentTrainer.findFirst({
+    where: { trainerId: user.id, enrollment: { programId, batchId: null } },
+    select: { id: true },
+  });
+  if (!direct && user.role !== "ADMIN" && user.role !== "SUPER_ADMIN") {
+    throw ApiError.forbidden();
+  }
+}
+
+async function resolveTargets(
+  user: AuthUser,
+  batchId: string | null | undefined,
+  programId: string | null | undefined,
+  target: CreateGivenAssignmentInput["target"],
+) {
+  if (target.type === "SALES_EXECUTIVES") {
+    if (target.all) {
+      const ids = await salesExecutiveIdsForTrainer(user.id, programId);
+      if (ids.length === 0) {
+        throw ApiError.badRequest(
+          programId
+            ? "No Sales Executives are assigned to you on that course."
+            : "No Sales Executives are assigned to you yet.",
+        );
+      }
+      return ids;
+    }
+    const requested = target.traineeIds ?? [];
+    if (requested.length === 0) {
+      throw ApiError.badRequest("Choose at least one Sales Executive.");
+    }
+    const ids = await salesExecutiveIdsForTrainer(user.id, programId, requested);
+    if (ids.length !== new Set(requested).size) {
+      throw ApiError.badRequest("Every Sales Executive must be assigned to you.");
+    }
+    return ids;
+  }
+  if (!batchId) {
+    throw ApiError.badRequest("Choose a batch.");
+  }
   if (target.type === "BATCH") {
     const ids = await enrolledIds(batchId);
     if (ids.length === 0) {
@@ -223,7 +308,7 @@ async function notifyTrainees(input: {
   body: string;
   href: string;
   programId: string | null;
-  batchId: string;
+  batchId: string | null;
   authorId: string;
   traineeIds: string[];
 }) {
@@ -259,7 +344,7 @@ function toListItem(row: {
   title: string;
   status: TrainerAssignmentStatus;
   dueAt: Date | null;
-  batch: { id: string; name: string };
+  batch: { id: string; name: string } | null;
   program: { id: string; title: string } | null;
   createdBy: { id: string; name: string };
   targets: Array<{ id: string }>;
@@ -292,22 +377,41 @@ const listInclude = {
 
 export const givenAssignmentService = {
   async create(user: AuthUser, input: CreateGivenAssignmentInput) {
-    const batch = await batchForTrainer(user, input.batchId);
-    if (input.programId && input.programId !== batch.programId) {
-      const familyId = batch.linkedFromBatchId ?? batch.id;
-      const linked = await prisma.programBatch.findFirst({
-        where: {
-          programId: input.programId,
-          OR: [{ id: familyId }, { linkedFromBatchId: familyId }],
-        },
-      });
-      if (!linked) {
-        throw ApiError.badRequest("That course is not part of this batch.");
+    const salesScope = input.target.type === "SALES_EXECUTIVES";
+    let batch: Awaited<ReturnType<typeof batchForTrainer>> | null = null;
+    let programId: string | null = input.programId ?? null;
+
+    if (salesScope) {
+      if (programId) {
+        await assertTrainerProgramAccess(user, programId);
       }
+    } else {
+      if (!input.batchId) {
+        throw ApiError.badRequest("Choose a batch.");
+      }
+      batch = await batchForTrainer(user, input.batchId);
+      if (input.programId && input.programId !== batch.programId) {
+        const familyId = batch.linkedFromBatchId ?? batch.id;
+        const linked = await prisma.programBatch.findFirst({
+          where: {
+            programId: input.programId,
+            OR: [{ id: familyId }, { linkedFromBatchId: familyId }],
+          },
+        });
+        if (!linked) {
+          throw ApiError.badRequest("That course is not part of this batch.");
+        }
+      }
+      programId = input.programId ?? batch.programId;
     }
+
     const publishing = input.status === "PUBLISHED";
-    const traineeIds = publishing || input.target.type === "TRAINEES" ? await resolveTargets(input.batchId, input.target) : await resolveTargets(input.batchId, input.target).catch((error) => {
-      if (!publishing && error instanceof ApiError && input.target.type === "BATCH") {
+    const traineeIds = await resolveTargets(user, input.batchId, programId, input.target).catch((error) => {
+      const softDraft =
+        !publishing &&
+        error instanceof ApiError &&
+        (input.target.type === "BATCH" || (input.target.type === "SALES_EXECUTIVES" && input.target.all));
+      if (softDraft) {
         return [] as string[];
       }
       throw error;
@@ -316,8 +420,8 @@ export const givenAssignmentService = {
       data: {
         title: input.title.trim(),
         instructions: input.instructions,
-        batchId: input.batchId,
-        programId: input.programId ?? batch.programId,
+        batchId: salesScope ? null : input.batchId!,
+        programId,
         createdById: user.id,
         dueAt: input.dueAt ? new Date(input.dueAt) : null,
         maxMarks: input.maxMarks ?? null,
@@ -333,7 +437,7 @@ export const givenAssignmentService = {
       await notifyTrainees({
         title: `New trainer assignment: ${created.title}`,
         body: assignmentNoticeBody({
-          batchName: batch.name,
+          audienceLabel: salesScope ? "Audience: Sales Executives" : `Batch: ${batch!.name}`,
           dueAt: created.dueAt,
           instructions: created.instructions,
         }),
@@ -347,11 +451,38 @@ export const givenAssignmentService = {
     return this.getForTrainer(user, created.id);
   },
 
-  async roster(user: AuthUser, batchId: string) {
-    await batchForTrainer(user, batchId);
+  async roster(user: AuthUser, options: { batchId?: string; scope?: string; programId?: string }) {
+    if (options.scope === "sales") {
+      if (options.programId) {
+        await assertTrainerProgramAccess(user, options.programId);
+      }
+      const rows = await prisma.directEnrollmentTrainer.findMany({
+        where: {
+          trainerId: user.id,
+          enrollment: {
+            batchId: null,
+            status: { notIn: [EnrollmentStatus.REMOVED, EnrollmentStatus.WITHDRAWN, EnrollmentStatus.TERMINATED] },
+            ...(options.programId ? { programId: options.programId } : {}),
+            user: { role: Role.SALES_EXECUTIVE, isActive: true },
+          },
+        },
+        select: {
+          enrollment: {
+            select: { user: { select: { id: true, name: true, email: true } } },
+          },
+        },
+        orderBy: { enrollment: { user: { name: "asc" } } },
+      });
+      const byId = new Map(rows.map((row) => [row.enrollment.user.id, row.enrollment.user]));
+      return { trainees: [...byId.values()] };
+    }
+    if (!options.batchId) {
+      return { trainees: [] };
+    }
+    await batchForTrainer(user, options.batchId);
     const rows = await prisma.enrollment.findMany({
       where: {
-        batchId,
+        batchId: options.batchId,
         status: { notIn: [EnrollmentStatus.REMOVED, EnrollmentStatus.WITHDRAWN, EnrollmentStatus.TERMINATED] },
       },
       select: { user: { select: { id: true, name: true, email: true } } },
@@ -373,7 +504,9 @@ export const givenAssignmentService = {
         ...(batchId
           ? { batchId }
           : allowedBatchIds
-            ? { batchId: { in: allowedBatchIds } }
+            ? {
+                OR: [{ batchId: { in: allowedBatchIds } }, { batchId: null, createdById: user.id }],
+              }
             : {}),
       },
       include: listInclude,
@@ -408,6 +541,7 @@ export const givenAssignmentService = {
             title: true,
             maxMarks: true,
             batch: { select: { id: true, name: true } },
+            program: { select: { id: true, title: true } },
           },
         },
       },
@@ -434,6 +568,7 @@ export const givenAssignmentService = {
         title: row.assignment.title,
         maxMarks: row.assignment.maxMarks,
         batch: row.assignment.batch,
+        program: row.assignment.program,
         trainee: row.trainee,
         submittedAt: row.submittedAt.toISOString(),
         gradedAt: row.gradedAt?.toISOString() ?? null,
@@ -476,7 +611,7 @@ export const givenAssignmentService = {
     if (!row) {
       throw ApiError.notFound("Assignment not found");
     }
-    await batchForTrainer(user, row.batchId);
+    await assertAssignmentAccess(user, row);
     const byTrainee = new Map(row.submissions.map((item) => [item.traineeId, item]));
     return {
       assignment: {
@@ -532,18 +667,26 @@ export const givenAssignmentService = {
     if (!current) {
       throw ApiError.notFound("Assignment not found");
     }
-    await batchForTrainer(user, current.batchId);
+    await assertAssignmentAccess(user, current);
     const nextStatus = input.status ?? current.status;
     const publishing = current.status === "DRAFT" && nextStatus === "PUBLISHED";
+    const programId = input.programId === undefined ? current.programId : input.programId;
     let extraIds: string[] = [];
     if (input.target) {
-      extraIds = await resolveTargets(current.batchId, input.target);
+      extraIds = await resolveTargets(user, current.batchId, programId, input.target);
     } else if (input.addTraineeIds?.length) {
-      extraIds = await enrolledIds(current.batchId, input.addTraineeIds);
-      if (extraIds.length !== new Set(input.addTraineeIds).size) {
-        throw ApiError.badRequest("Every trainee must be enrolled in this batch.");
+      if (!current.batchId) {
+        extraIds = await salesExecutiveIdsForTrainer(user.id, programId, input.addTraineeIds);
+        if (extraIds.length !== new Set(input.addTraineeIds).size) {
+          throw ApiError.badRequest("Every Sales Executive must be assigned to you.");
+        }
+      } else {
+        extraIds = await enrolledIds(current.batchId, input.addTraineeIds);
+        if (extraIds.length !== new Set(input.addTraineeIds).size) {
+          throw ApiError.badRequest("Every trainee must be enrolled in this batch.");
+        }
       }
-    } else if (publishing && current.includeFuture) {
+    } else if (publishing && current.includeFuture && current.batchId) {
       extraIds = await enrolledIds(current.batchId);
     }
     const updated = await prisma.trainerAssignment.update({
@@ -566,14 +709,16 @@ export const givenAssignmentService = {
     });
     if (publishing) {
       const targets = await prisma.trainerAssignmentTarget.findMany({ where: { assignmentId: id }, select: { traineeId: true } });
-      const batch = await prisma.programBatch.findUnique({
-        where: { id: updated.batchId },
-        select: { name: true },
-      });
+      const batch = updated.batchId
+        ? await prisma.programBatch.findUnique({
+            where: { id: updated.batchId },
+            select: { name: true },
+          })
+        : null;
       await notifyTrainees({
         title: `New trainer assignment: ${updated.title}`,
         body: assignmentNoticeBody({
-          batchName: batch?.name ?? "Your batch",
+          audienceLabel: batch ? `Batch: ${batch.name}` : "Audience: Sales Executives",
           dueAt: updated.dueAt,
           instructions: updated.instructions,
         }),
@@ -595,7 +740,7 @@ export const givenAssignmentService = {
     if (!current) {
       throw ApiError.notFound("Assignment not found");
     }
-    await batchForTrainer(user, current.batchId);
+    await assertAssignmentAccess(user, current);
     if (current._count.submissions > 0) {
       await prisma.trainerAssignment.update({ where: { id }, data: { status: "CLOSED" } });
       return { closed: true, deleted: false };
@@ -612,7 +757,7 @@ export const givenAssignmentService = {
     if (!submission || submission.assignmentId !== assignmentId) {
       throw ApiError.notFound("Submission not found");
     }
-    await batchForTrainer(user, submission.assignment.batchId);
+    await assertAssignmentAccess(user, submission.assignment);
     if (input.action === "GRADE") {
       if (input.marks === null || input.marks === undefined) {
         throw ApiError.badRequest("Enter marks before saving the grade.");
@@ -749,7 +894,7 @@ export const givenAssignmentService = {
   },
 
   async uploadFile(user: AuthUser, assignmentId: string, file: Express.Multer.File) {
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     const view = await this.getForTrainee(user, assignmentId);
@@ -801,7 +946,7 @@ export const givenAssignmentService = {
       throw ApiError.forbidden();
     }
 
-    if (user.role === "TRAINEE") {
+    if (isLearner(user.role)) {
       await this.getForTrainee(user, assignmentId);
     } else if (user.role === "TRAINER" || user.role === "ADMIN") {
       await this.getForTrainer(user, assignmentId);
@@ -898,7 +1043,7 @@ export const givenAssignmentService = {
       },
       select: { batchId: true },
     });
-    const batchIds = enrollments.map((row) => row.batchId);
+    const batchIds = enrollments.map((row) => row.batchId).filter((id): id is string => Boolean(id));
     if (batchIds.length === 0) {
       return;
     }
@@ -957,7 +1102,7 @@ export const givenAssignmentService = {
     const waiting = assignment.submissions.length;
     const recipientIds = new Set<string>([
       assignment.createdById,
-      ...assignment.batch.trainers.map((row) => row.userId),
+      ...(assignment.batch?.trainers.map((row) => row.userId) ?? []),
     ]);
     const traineeLabel = submittedBy?.name?.trim() || "A trainee";
     const title =
@@ -968,8 +1113,10 @@ export const givenAssignmentService = {
       waiting === 1
         ? `${traineeLabel} sent work for review.`
         : `${waiting} submissions are waiting for review on this assignment.`;
-    const href = `/trainer/given-assignments/${assignment.id}`;
-    const batchName = assignment.batch.name;
+    const href = submittedBy?.id
+      ? `/trainer/given-assignments/${assignment.id}?open=${encodeURIComponent(submittedBy.id)}`
+      : `/trainer/given-assignments/${assignment.id}`;
+    const batchName = assignment.batch?.name ?? "Sales Executives";
     const programTitle = assignment.program?.title ?? null;
 
     await prisma.userNotice.createMany({
@@ -985,15 +1132,15 @@ export const givenAssignmentService = {
   },
 
   async calendarEvents(user: AuthUser) {
-    if (user.role === "TRAINEE") {
+    if (isLearner(user.role)) {
       await this.ensureFutureTargets(user.id);
       const rows = await prisma.trainerAssignment.findMany({
         where: { status: { in: ["PUBLISHED", "CLOSED"] }, dueAt: { not: null }, targets: { some: { traineeId: user.id } } },
         include: { program: { select: { id: true, title: true } }, batch: { select: { program: { select: { id: true, title: true } } } } },
       });
       return rows.flatMap((row) => {
-        const program = row.program ?? row.batch.program;
-        if (!row.dueAt) {
+        const program = row.program ?? row.batch?.program;
+        if (!row.dueAt || !program) {
           return [];
         }
         return [{
@@ -1004,7 +1151,7 @@ export const givenAssignmentService = {
           endsAt: null,
           program,
           sourceId: `given:${row.id}`,
-          batchIds: [row.batchId],
+          batchIds: row.batchId ? [row.batchId] : [],
         }];
       });
     }
@@ -1017,8 +1164,8 @@ export const givenAssignmentService = {
       include: { program: { select: { id: true, title: true } }, batch: { select: { program: { select: { id: true, title: true } } } } },
     });
     return rows.flatMap((row) => {
-      const program = row.program ?? row.batch.program;
-      if (!row.dueAt) {
+      const program = row.program ?? row.batch?.program;
+      if (!row.dueAt || !program) {
         return [];
       }
       return [{
@@ -1029,7 +1176,7 @@ export const givenAssignmentService = {
         endsAt: null,
         program,
         sourceId: `given:${row.id}`,
-        batchIds: [row.batchId],
+        batchIds: row.batchId ? [row.batchId] : [],
       }];
     });
   },

@@ -47,15 +47,22 @@ export const enrollmentRepository = {
     });
   },
 
-  findRoster(programId: string, batchId?: string) {
+  findRoster(programId: string, batchId?: string, directEnrollmentIds: string[] = []) {
     return prisma.enrollment.findMany({
       where: {
         programId,
         status: ACTIVE_STATUS_FILTER,
-        ...(batchId ? { batchId } : {}),
+        ...(batchId
+          ? {
+              OR: [
+                { batchId },
+                ...(directEnrollmentIds.length > 0 ? [{ id: { in: directEnrollmentIds }, batchId: null }] : []),
+              ],
+            }
+          : {}),
       },
       include: {
-        user: { select: { id: true, name: true, email: true } },
+        user: { select: { id: true, name: true, email: true, role: true } },
         batch: { select: { id: true, name: true } },
       },
       orderBy: { createdAt: "asc" },
@@ -151,7 +158,7 @@ export const enrollmentRepository = {
       },
       include: {
         ...progressFactsInclude,
-        user: { select: { id: true, name: true, email: true } },
+        user: { select: { id: true, name: true, email: true, role: true } },
         enrolledBy: { select: { id: true, name: true, email: true } },
         batch: { select: { id: true, name: true, capacity: true, startDate: true, endDate: true } },
       },
@@ -215,7 +222,7 @@ export const enrollmentRepository = {
     programId: string;
     userId: string;
     enrolledByUserId?: string | null;
-    batchId: string;
+    batchId?: string | null;
     joinedAt?: Date;
   }) {
     return prisma.enrollment.create({ data });

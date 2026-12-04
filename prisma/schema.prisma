@@ -14,6 +14,13 @@ enum Role {
   TRAINER
   TRAINEE
   TEAM_LEAD
+  SALES_EXECUTIVE
+}
+
+enum CourseEnrollmentRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
 }
 
 enum HandoverStatus {
@@ -253,8 +260,13 @@ model User {
   /// Admins may hand trainees to a Team Lead. Super Admin can always hand over.
   canHandOver  Boolean  @default(true)
   avatarUrl    String?
+  /// Sales Executives are managed by one Team Lead.
+  managedByTeamLeadId String? @db.Uuid
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+
+  managedByTeamLead      User?  @relation("SalesExecManager", fields: [managedByTeamLeadId], references: [id], onDelete: SetNull)
+  managedSalesExecutives User[] @relation("SalesExecManager")
 
   sessions               Session[]
   appUsageSessions       AppUsageSession[]
@@ -299,9 +311,14 @@ model User {
   teamLeadFeedbackReplies   CourseFeedbackFromTeamLead[] @relation("TeamLeadFeedbackReply")
   userNotices               UserNotice[]
   ledTeam                   Team?                      @relation("TeamLeadTeam")
+  courseRequestsAsSales     CourseEnrollmentRequest[]  @relation("RequestSalesExec")
+  courseRequestsAsLead      CourseEnrollmentRequest[]  @relation("RequestTeamLead")
+  courseRequestsReviewed    CourseEnrollmentRequest[]  @relation("RequestReviewer")
+  directEnrollmentAssignments DirectEnrollmentTrainer[] @relation("DirectEnrollmentTrainerUser")
 
   @@index([role])
   @@index([isActive])
+  @@index([managedByTeamLeadId])
 }
 
 model Session {
@@ -378,6 +395,7 @@ model Program {
   calendarActivities CalendarActivity[]
   trainerAssignments TrainerAssignment[]
   teamLeadFeedback   CourseFeedbackFromTeamLead[]
+  courseEnrollmentRequests CourseEnrollmentRequest[]
 
   @@index([status])
   @@index([trainingMode])
@@ -407,7 +425,7 @@ model Enrollment {
   programId         String           @db.Uuid
   userId            String           @db.Uuid
   enrolledByUserId  String?          @db.Uuid
-  batchId           String           @db.Uuid
+  batchId           String?          @db.Uuid
   status            EnrollmentStatus @default(ACTIVE)
   courseOutcome     CourseOutcome    @default(PENDING)
   overallProgress   Decimal          @default(0) @db.Decimal(5, 2)
@@ -428,7 +446,7 @@ model Enrollment {
   enrolledBy             User?                   @relation("EnrollmentActor", fields: [enrolledByUserId], references: [id], onDelete: SetNull)
   exitedBy               User?                   @relation("EnrollmentExitActor", fields: [exitedByUserId], references: [id], onDelete: SetNull)
   team                   Team?                   @relation(fields: [teamId], references: [id], onDelete: SetNull)
-  batch                  ProgramBatch            @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  batch                  ProgramBatch?           @relation(fields: [batchId], references: [id], onDelete: Restrict)
   completions              ContentCompletion[]
   assessmentAttempts       AssessmentAttempt[]
   assignmentSubmissions    AssignmentSubmission[]
@@ -438,6 +456,8 @@ model Enrollment {
   traineeAchievements      TraineeAchievement[]
   feedback                 Feedback[]
   certificate              Certificate?
+  directTrainers           DirectEnrollmentTrainer[]
+  swots                    TraineeSwot[]
 
   @@unique([batchId, userId])
   @@index([programId])
@@ -446,6 +466,45 @@ model Enrollment {
   @@index([courseOutcome])
   @@index([enrolledByUserId])
   @@index([teamId])
+}
+
+model DirectEnrollmentTrainer {
+  id           String   @id @default(uuid()) @db.Uuid
+  enrollmentId String   @db.Uuid
+  trainerId    String   @db.Uuid
+  createdAt    DateTime @default(now())
+
+  enrollment Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  trainer    User       @relation("DirectEnrollmentTrainerUser", fields: [trainerId], references: [id], onDelete: Cascade)
+
+  @@unique([enrollmentId, trainerId])
+  @@index([trainerId])
+  @@index([enrollmentId])
+}
+
+model CourseEnrollmentRequest {
+  id                    String                         @id @default(uuid()) @db.Uuid
+  salesExecutiveId      String                         @db.Uuid
+  courseId              String                         @db.Uuid
+  requestedByTeamLeadId String                         @db.Uuid
+  status                CourseEnrollmentRequestStatus  @default(PENDING)
+  notes                 String                         @default("")
+  reviewNotes           String                         @default("")
+  reviewedByAdminId     String?                        @db.Uuid
+  enrollmentId          String?                        @db.Uuid
+  createdAt             DateTime                       @default(now())
+  reviewedAt            DateTime?
+
+  salesExecutive      User    @relation("RequestSalesExec", fields: [salesExecutiveId], references: [id], onDelete: Cascade)
+  course              Program @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  requestedByTeamLead User    @relation("RequestTeamLead", fields: [requestedByTeamLeadId], references: [id], onDelete: Restrict)
+  reviewedByAdmin     User?   @relation("RequestReviewer", fields: [reviewedByAdminId], references: [id], onDelete: SetNull)
+
+  @@index([salesExecutiveId, status])
+  @@index([courseId])
+  @@index([requestedByTeamLeadId])
+  @@index([status, createdAt])
+  @@index([enrollmentId])
 }
 
 model ProgramBatch {
@@ -1069,7 +1128,10 @@ model TraineeAchievement {
 model TraineeSwot {
   id                String   @id @default(uuid()) @db.Uuid
   traineeId         String   @db.Uuid
-  batchId           String   @db.Uuid
+  /// Batch-scoped SWOT (regular trainees). Null for Sales Executive direct enrollments.
+  batchId           String?  @db.Uuid
+  /// Direct-enrollment SWOT scope (Sales Executives). Null when batchId is set.
+  enrollmentId      String?  @db.Uuid
   authorId          String   @db.Uuid
   strengths         String   @default("")
   weaknesses        String   @default("")
@@ -1080,11 +1142,14 @@ model TraineeSwot {
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
-  trainee User         @relation("SwotTrainee", fields: [traineeId], references: [id], onDelete: Cascade)
-  batch   ProgramBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
-  author  User         @relation("SwotAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+  trainee    User          @relation("SwotTrainee", fields: [traineeId], references: [id], onDelete: Cascade)
+  batch      ProgramBatch? @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  enrollment Enrollment?   @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  author     User          @relation("SwotAuthor", fields: [authorId], references: [id], onDelete: Restrict)
 
   @@index([traineeId, batchId, createdAt])
+  @@index([traineeId, enrollmentId, createdAt])
+  @@index([enrollmentId])
 }
 
 /// Call / Chat quality audit recorded by a trainer for a trainee in a batch.
@@ -1242,7 +1307,8 @@ model TrainerAssignment {
   id                String                  @id @default(uuid()) @db.Uuid
   title             String
   instructions      String                  @default("")
-  batchId           String                  @db.Uuid
+  /// Null for Sales Executive (direct enrollment) assignments.
+  batchId           String?                 @db.Uuid
   programId         String?                 @db.Uuid
   createdById       String                  @db.Uuid
   dueAt             DateTime?
@@ -1257,7 +1323,7 @@ model TrainerAssignment {
   createdAt         DateTime                @default(now())
   updatedAt         DateTime                @updatedAt
 
-  batch       ProgramBatch                  @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  batch       ProgramBatch?                 @relation(fields: [batchId], references: [id], onDelete: Cascade)
   program     Program?                      @relation(fields: [programId], references: [id], onDelete: SetNull)
   createdBy   User                          @relation("TrainerAssignmentAuthor", fields: [createdById], references: [id], onDelete: Restrict)
   targets     TrainerAssignmentTarget[]

@@ -1,5 +1,5 @@
 import { AttendanceStatus, Prisma, ProgramStatus, Role } from "../generated/prisma";
-import { isExitedEnrollment } from "../utils/enrollment-status";
+import { ACTIVE_STATUS_FILTER, isExitedEnrollment } from "../utils/enrollment-status";
 import { prisma } from "../config/prisma";
 import { enrollmentRepository } from "../repositories/enrollment.repository";
 import { programRepository } from "../repositories/program.repository";
@@ -127,7 +127,7 @@ export const enrollmentService = {
         enrolledBy: row.enrolledBy
           ? { id: row.enrolledBy.id, name: row.enrolledBy.name, email: row.enrolledBy.email }
           : null,
-        trainee: { id: row.user.id, name: row.user.name, email: row.user.email },
+        trainee: { id: row.user.id, name: row.user.name, email: row.user.email, role: row.user.role },
         batch: row.batch ? { id: row.batch.id, name: row.batch.name } : null,
         canRemove:
           enrollmentActivity(
@@ -148,7 +148,14 @@ export const enrollmentService = {
   async listProgramTrainees(user: AuthUser, programId: string) {
     await programService.requireTrainerOnProgram(user, programId);
     const batchIds = await this.listTrainerBatchIds(user.id, [programId]);
-    return this.buildRoster(programId, undefined, { batchIds });
+    const [batchRoster, everyone] = await Promise.all([
+      this.buildRoster(programId, undefined, { batchIds }),
+      this.buildRoster(programId),
+    ]);
+    const seen = new Set(batchRoster.trainees.map((row) => row.enrollmentId));
+    const direct = everyone.trainees.filter((row) => !row.batch && !seen.has(row.enrollmentId));
+    const trainees = [...batchRoster.trainees, ...direct];
+    return { trainees, counts: traineeRosterCounts(trainees) };
   },
 
   async listTrainerTrainees(user: AuthUser, filterBatchId?: string) {
@@ -182,57 +189,100 @@ export const enrollmentService = {
       programTitle: batch.program.title,
     }));
 
-    if (batches.length === 0) {
-      return { batches: [], programs: [], trainees: [], counts: traineeRosterCounts([]) };
-    }
+    const trainerProgramIds = await programService.listProgramIdsForTrainer(user.id);
+    const assignedDirect = await prisma.enrollment.findMany({
+      where: {
+        batchId: null,
+        status: ACTIVE_STATUS_FILTER,
+        OR: [
+          ...(trainerProgramIds.length > 0 ? [{ programId: { in: trainerProgramIds } }] : []),
+          { directTrainers: { some: { trainerId: user.id } } },
+        ],
+      },
+      select: {
+        id: true,
+        programId: true,
+        program: { select: { id: true, title: true } },
+      },
+    });
 
-    if (filterBatchId && !rootBatches.some((batch) => batch.id === filterBatchId)) {
+    type RosterOut = TraineeRosterRow & {
+      program: { id: string; title: string };
+      batchFamily: { id: string; name: string } | null;
+    };
+    const trainees: RosterOut[] = [];
+    const programTitleById = new Map<string, string>();
+
+    const appendAssignedDirect = async () => {
+      const byProgram = new Map<string, string[]>();
+      for (const row of assignedDirect) {
+        programTitleById.set(row.program.id, row.program.title);
+        const ids = byProgram.get(row.programId) ?? [];
+        ids.push(row.id);
+        byProgram.set(row.programId, ids);
+      }
+      for (const [programId, enrollmentIds] of byProgram) {
+        const roster = await this.buildRoster(programId);
+        for (const row of roster.trainees.filter((item) => !item.batch && enrollmentIds.includes(item.enrollmentId))) {
+          trainees.push({
+            ...row,
+            program: { id: programId, title: programTitleById.get(programId) ?? "Unknown" },
+            batchFamily: null,
+          });
+        }
+      }
+    };
+
+    if (filterBatchId && filterBatchId !== "direct" && !rootBatches.some((batch) => batch.id === filterBatchId)) {
       throw ApiError.forbidden("You don't have access to this batch.");
     }
 
-    const selectedRoots = filterBatchId
-      ? rootBatches.filter((batch) => batch.id === filterBatchId)
-      : rootBatches;
-
-    const familyByEnrollmentBatch = new Map<string, { id: string; name: string }>();
-    const batchIdsByProgram = new Map<string, string[]>();
-    const programTitleById = new Map<string, string>();
-
-    for (const root of selectedRoots) {
-      programTitleById.set(root.program.id, root.program.title);
-      const familyIds = [root.id, ...root.linkedBatches.map((linked) => linked.id)];
-      for (const familyId of familyIds) {
-        familyByEnrollmentBatch.set(familyId, { id: root.id, name: root.name });
-      }
-
-      const rootProgramBatches = batchIdsByProgram.get(root.programId) ?? [];
-      rootProgramBatches.push(root.id);
-      batchIdsByProgram.set(root.programId, rootProgramBatches);
-
-      for (const linked of root.linkedBatches) {
-        programTitleById.set(linked.program.id, linked.program.title);
-        const linkedProgramBatches = batchIdsByProgram.get(linked.programId) ?? [];
-        linkedProgramBatches.push(linked.id);
-        batchIdsByProgram.set(linked.programId, linkedProgramBatches);
-      }
+    if (!filterBatchId || filterBatchId === "direct") {
+      await appendAssignedDirect();
     }
 
-    const trainees: Array<
-      TraineeRosterRow & {
-        program: { id: string; title: string };
-        batchFamily: { id: string; name: string } | null;
-      }
-    > = [];
+    if (filterBatchId !== "direct") {
+      const selectedRoots = filterBatchId
+        ? rootBatches.filter((batch) => batch.id === filterBatchId)
+        : rootBatches;
 
-    for (const [programId, batchIds] of batchIdsByProgram) {
-      const roster = await this.buildRoster(programId, undefined, { batchIds });
-      for (const row of roster.trainees) {
-        const family = row.batch ? familyByEnrollmentBatch.get(row.batch.id) ?? null : null;
-        trainees.push({
-          ...row,
-          program: { id: programId, title: programTitleById.get(programId) ?? "Unknown" },
-          batchFamily: family,
-        });
+      const familyByEnrollmentBatch = new Map<string, { id: string; name: string }>();
+      const batchIdsByProgram = new Map<string, string[]>();
+
+      for (const root of selectedRoots) {
+        programTitleById.set(root.program.id, root.program.title);
+        const familyIds = [root.id, ...root.linkedBatches.map((linked) => linked.id)];
+        for (const familyId of familyIds) {
+          familyByEnrollmentBatch.set(familyId, { id: root.id, name: root.name });
+        }
+
+        const rootProgramBatches = batchIdsByProgram.get(root.programId) ?? [];
+        rootProgramBatches.push(root.id);
+        batchIdsByProgram.set(root.programId, rootProgramBatches);
+
+        for (const linked of root.linkedBatches) {
+          programTitleById.set(linked.program.id, linked.program.title);
+          const linkedProgramBatches = batchIdsByProgram.get(linked.programId) ?? [];
+          linkedProgramBatches.push(linked.id);
+          batchIdsByProgram.set(linked.programId, linkedProgramBatches);
+        }
+      }
+
+      for (const [programId, batchIds] of batchIdsByProgram) {
+        const roster = await this.buildRoster(programId, undefined, { batchIds });
+        for (const row of roster.trainees) {
+          const family = row.batch ? familyByEnrollmentBatch.get(row.batch.id) ?? null : null;
+          trainees.push({
+            ...row,
+            program: { id: programId, title: programTitleById.get(programId) ?? "Unknown" },
+            batchFamily: family,
+          });
+        }
+      }
+
+      // When browsing a specific batch, still surface Sales Executives assigned to this trainer.
+      if (filterBatchId) {
+        await appendAssignedDirect();
       }
     }
 
@@ -248,7 +298,6 @@ export const enrollmentService = {
 
     return {
       batches,
-      // Kept for older clients; filter UI now uses batches.
       programs: [...new Map([...programTitleById].map(([id, title]) => [id, { id, title }])).values()],
       trainees,
       counts: traineeRosterCounts(trainees),

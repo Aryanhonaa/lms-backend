@@ -10,6 +10,7 @@ import { programRepository } from "../repositories/program.repository";
 import { quizState, type ProgramTree } from "./unlock.service";
 import { attendancePercentage } from "../utils/attendance-math";
 import type { AuthUser } from "../types";
+import { isLearner } from "../utils/roles";
 import { ApiError } from "../utils/api-error";
 
 const QUIZ_KINDS: QuizKind[] = [QuizKind.PRACTICE_QUIZ, QuizKind.WEEKLY_QUIZ];
@@ -79,7 +80,7 @@ export const achievementService = {
   },
 
   async listForTrainee(user: AuthUser) {
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
 
@@ -108,7 +109,7 @@ export const achievementService = {
   },
 
   async listForOperator(user: AuthUser, traineeUserId: string) {
-    if (user.role === "TRAINEE") {
+    if (isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     if (user.role === "TRAINER") {

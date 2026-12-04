@@ -7,7 +7,7 @@ import { programService } from "./program.service";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
 import { ACTIVE_STATUS_FILTER } from "../utils/enrollment-status";
-import { isProgramReviewer } from "../utils/roles";
+import { isLearner, isProgramReviewer } from "../utils/roles";
 
 type CreateInput = {
   title: string;
@@ -32,7 +32,7 @@ const AUTO_NOTICE = /^(Graded|Grade updated|Answers available):\s*/;
 
 function noticeMatchesAttemptBatch(
   row: { title: string; batchId: string | null },
-  attempts: Array<{ quiz: { title: string }; enrollment: { batchId: string } }>,
+  attempts: Array<{ quiz: { title: string }; enrollment: { batchId: string | null } }>,
 ) {
   if (!row.batchId || !AUTO_NOTICE.test(row.title)) {
     return true;
@@ -47,7 +47,7 @@ function noticeMatchesAttemptBatch(
 
 function dedupeAutoNotices<T extends { title: string; batchId: string | null; createdAt: Date }>(
   rows: T[],
-  attempts: Array<{ quiz: { title: string }; enrollment: { batchId: string } }>,
+  attempts: Array<{ quiz: { title: string }; enrollment: { batchId: string | null } }>,
 ): T[] {
   const plain: T[] = [];
   const groups = new Map<string, T[]>();
@@ -100,7 +100,7 @@ function toPayload(
 
 export const announcementService = {
   async create(user: AuthUser, input: CreateInput) {
-    if (user.role === Role.TRAINEE) {
+    if (isLearner(user.role)) {
       throw ApiError.forbidden();
     }
 
@@ -173,11 +173,11 @@ export const announcementService = {
     const trainerPrograms =
       user.role === Role.TRAINER ? (await programService.listForTrainer(user.id)).map((row) => row.id) : [];
     const traineeEnrollments =
-      user.role === Role.TRAINEE ? await enrollmentRepository.findByUser(user.id) : [];
+      isLearner(user.role) ? await enrollmentRepository.findByUser(user.id) : [];
     const traineePrograms = traineeEnrollments.map((row) => row.programId);
     const traineeBatchIds = new Set(traineeEnrollments.map((row) => row.batchId));
     const attemptBatches =
-      user.role === Role.TRAINEE
+      isLearner(user.role)
         ? await prisma.assessmentAttempt.findMany({
             where: { enrollment: { userId: user.id } },
             select: { quiz: { select: { title: true } }, enrollment: { select: { batchId: true } } },
@@ -196,13 +196,13 @@ export const announcementService = {
         return user.role === Role.TRAINER;
       }
       if (row.audience === AnnouncementAudience.TRAINEES) {
-        return user.role === Role.TRAINEE;
+        return isLearner(user.role);
       }
       if (row.audience === AnnouncementAudience.PROGRAM && row.programId) {
         if (user.role === Role.TRAINER) {
           return trainerPrograms.includes(row.programId);
         }
-        if (user.role === Role.TRAINEE) {
+        if (isLearner(user.role)) {
           if (!traineePrograms.includes(row.programId)) {
             return false;
           }
@@ -216,7 +216,7 @@ export const announcementService = {
         if (user.role === Role.TRAINER) {
           return Boolean(row.programId && trainerPrograms.includes(row.programId));
         }
-        if (user.role === Role.TRAINEE) {
+        if (isLearner(user.role)) {
           if (!row.recipients.some((item) => item.userId === user.id)) {
             return false;
           }
@@ -226,7 +226,7 @@ export const announcementService = {
       return false;
     });
 
-    const includeRecipients = user.role !== Role.TRAINEE;
+    const includeRecipients = !isLearner(user.role);
     const deduped = dedupeAutoNotices(announcements, attemptBatches);
     return { announcements: deduped.map((row) => toPayload(row, { includeRecipients })) };
   },
@@ -236,7 +236,7 @@ export const announcementService = {
     const ids = announcements.map((item) => item.id);
     const reads = await announcementRepository.listReadIds(user.id, ids);
     const readSet = new Set(reads.map((row) => row.announcementId));
-    const href = user.role === Role.TRAINEE ? "/trainee/announcements" : "/trainer/announcements";
+    const href = isLearner(user.role) ? "/trainee/announcements" : "/trainer/announcements";
 
     const notifications = announcements.slice(0, 12).map((item) => {
       const createdAt = item.createdAt instanceof Date ? item.createdAt.toISOString() : String(item.createdAt);

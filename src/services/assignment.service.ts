@@ -10,6 +10,7 @@ import { deleteStorageObjectIfUnreferenced, publicAttachment } from "./file.serv
 import { programService } from "./program.service";
 import { progressService } from "./progress.service";
 import { resolveTrainerWorkScope } from "./trainer-scope";
+import { isLearner } from "../utils/roles";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
 import { assertSafeUpload, safeDownloadName } from "../utils/submission-files";
@@ -336,7 +337,7 @@ export const assignmentService = {
     if (!submission || submission.enrollment.user.id !== user.id) {
       throw ApiError.notFound("Submission not found");
     }
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     if (!EDITABLE.includes(submission.status)) {
@@ -416,7 +417,7 @@ export const assignmentService = {
     }
 
     const programId = programIdFromAssignment(file.submission.assignment);
-    if (user.role === "TRAINEE") {
+    if (isLearner(user.role)) {
       if (file.submission.enrollment.user.id !== user.id) {
         throw ApiError.notFound("File not found");
       }
@@ -437,7 +438,7 @@ export const assignmentService = {
       fileName: safeDownloadName(file.fileName),
       mimeType: file.mimeType,
     });
-    const role = user.role === "TRAINEE" ? "trainee" : "trainer";
+    const role = isLearner(user.role) ? "trainee" : "trainer";
 
     return {
       url: signed ?? `/api/v1/${role}/submissions/${submissionId}/files/${fileId}`,
@@ -534,7 +535,7 @@ export const assignmentService = {
         type: "ASSIGNMENT" as const,
         href: `/trainer/assignments/${row.assignment.id}?programId=${encodeURIComponent(
           row.assignment.day.week.program.id,
-        )}&batchId=${encodeURIComponent(row.enrollment.batchId)}&open=${encodeURIComponent(row.enrollment.user.id)}`,
+        )}&batchId=${encodeURIComponent(row.enrollment.batchId ?? "")}&open=${encodeURIComponent(row.enrollment.user.id)}`,
       })),
     };
   },
@@ -542,15 +543,38 @@ export const assignmentService = {
   async listForTrainer(user: AuthUser, programIdRaw?: unknown, batchIdRaw?: unknown) {
     const scope = await resolveTrainerWorkScope(user, programIdRaw, batchIdRaw);
     const rows = await assignmentSubmissionRepository.findAssignmentsForTrainer(scope.programIds);
+    const rosterCountByProgram = new Map<string, number>();
     const assignments = [];
     const recentSubmissions = [];
     for (const assignment of rows) {
-      const submissions = await assignmentSubmissionRepository.findForAssignment(assignment.id, scope.batchId);
+      const programId = programIdFromAssignment(assignment);
+      if (!rosterCountByProgram.has(programId)) {
+        const roster = await enrollmentRepository.findRoster(
+          programId,
+          scope.batchId,
+          scope.directEnrollmentIds,
+        );
+        rosterCountByProgram.set(programId, roster.length);
+      }
+      const submissions = await assignmentSubmissionRepository.findForAssignment(
+        assignment.id,
+        scope.batchId,
+        scope.directEnrollmentIds,
+      );
       const closedByEnrollment = new Set(
         submissions.filter((row) => CLOSED_ATTEMPT.includes(row.status)).map((row) => row.enrollmentId),
       );
       const pendingByEnrollment = new Set(
         submissions.filter((row) => row.status === AssignmentSubmissionStatus.SUBMITTED).map((row) => row.enrollmentId),
+      );
+      const gradedByEnrollment = new Set(
+        submissions
+          .filter(
+            (row) =>
+              row.status === AssignmentSubmissionStatus.GRADED ||
+              row.status === AssignmentSubmissionStatus.COMPLETED,
+          )
+          .map((row) => row.enrollmentId),
       );
       assignments.push({
         id: assignment.id,
@@ -560,10 +584,12 @@ export const assignmentService = {
         dueDate: assignment.dueDate,
         maxScore: assignment.maxScore,
         lifecycleStatus: assignment.status,
-        programId: programIdFromAssignment(assignment),
+        programId,
         programTitle: assignment.day.week.program.title,
         location: `${assignment.day.week.title} · ${assignment.day.title}`,
+        assignedCount: rosterCountByProgram.get(programId) ?? 0,
         submissionCount: closedByEnrollment.size,
+        gradedCount: gradedByEnrollment.size,
         pendingReview: pendingByEnrollment.size,
         allowResubmission: assignment.allowResubmission,
         allowLateSubmission: assignment.allowLateSubmission,
@@ -609,11 +635,15 @@ export const assignmentService = {
       throw ApiError.badRequest("Assignment does not belong to that course");
     }
     await programService.requireTrainerOnProgram(user, programId);
-    const submissions = await assignmentSubmissionRepository.findForAssignment(assignment.id, scope.batchId);
+    const submissions = await assignmentSubmissionRepository.findForAssignment(
+      assignment.id,
+      scope.batchId,
+      scope.directEnrollmentIds,
+    );
     // Drafts stay private to the trainee until they submit.
     const visibleSubmissions = submissions.filter((row) => row.status !== AssignmentSubmissionStatus.IN_PROGRESS);
     const attachments = await contentAttachmentRepository.listForAssignment(assignment.id);
-    const enrollments = await enrollmentRepository.findRoster(programId, scope.batchId);
+    const enrollments = await enrollmentRepository.findRoster(programId, scope.batchId, scope.directEnrollmentIds);
     const byEnrollment = new Map<string, typeof visibleSubmissions>();
     for (const row of visibleSubmissions) {
       const list = byEnrollment.get(row.enrollmentId) ?? [];
@@ -709,7 +739,7 @@ export const assignmentService = {
       const program = submission.assignment.day.week.program;
       const comment = (input.comment ?? "").trim();
       const title = submission.assignment.title;
-      const href = `/trainee/assignments/${submission.assignment.id}?batchId=${encodeURIComponent(submission.enrollment.batchId)}&focus=feedback`;
+      const href = `/trainee/assignments/${submission.assignment.id}?batchId=${encodeURIComponent(submission.enrollment.batchId ?? "")}&focus=feedback`;
       await announcementRepository.create({
         title: `Changes requested: ${title}`,
         body: `${

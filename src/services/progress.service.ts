@@ -6,6 +6,7 @@ import {
   type AttendanceStatus,
   type Prisma,
 } from "../generated/prisma";
+import { prisma } from "../config/prisma";
 import { enrollmentRepository } from "../repositories/enrollment.repository";
 import { programRepository } from "../repositories/program.repository";
 import { evaluateCourseOutcome, type CourseOutcomeResult } from "./course-outcome.service";
@@ -16,7 +17,7 @@ import { programService } from "./program.service";
 import { sequenceLockReason } from "./batch-family.service";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
-import { isProgramReviewer } from "../utils/roles";
+import { isLearner, isProgramReviewer } from "../utils/roles";
 import {
   assignmentEarnedWeight,
   assignmentFullyComplete,
@@ -1176,12 +1177,22 @@ export const progressService = {
       throw ApiError.notFound("Enrollment not found");
     }
 
-    if (viewer.role === "TRAINEE") {
+    if (isLearner(viewer.role)) {
       if (enrollment.userId !== viewer.id) {
         throw ApiError.notFound("Enrollment not found");
       }
     } else if (viewer.role === "TRAINER") {
-      await programService.requireTrainerOnProgram(viewer, enrollment.programId);
+      if (enrollment.batchId == null) {
+        const assigned = await prisma.directEnrollmentTrainer.findUnique({
+          where: { enrollmentId_trainerId: { enrollmentId: enrollment.id, trainerId: viewer.id } },
+          select: { id: true },
+        });
+        if (!assigned) {
+          await programService.requireTrainerOnProgram(viewer, enrollment.programId);
+        }
+      } else {
+        await programService.requireTrainerOnProgram(viewer, enrollment.programId);
+      }
     } else if (!isProgramReviewer(viewer.role)) {
       throw ApiError.forbidden();
     }

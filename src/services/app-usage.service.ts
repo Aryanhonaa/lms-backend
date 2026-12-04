@@ -7,7 +7,7 @@ import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
 import { ACTIVE_STATUS_FILTER } from "../utils/enrollment-status";
 import { isUuid } from "../validators/common";
-import { isProgramReviewer } from "../utils/roles";
+import { isLearner, isProgramReviewer } from "../utils/roles";
 import {
   WEEKDAY_LABELS,
   WEEKDAY_SHORT_LABELS,
@@ -213,7 +213,7 @@ async function resolveContext(userId: string, input: UsageHeartbeatInput) {
 }
 
 async function listScopedTrainees(viewer: AuthUser, programId?: string, batchId?: string) {
-  if (viewer.role === Role.TRAINEE) {
+  if (isLearner(viewer.role)) {
     throw ApiError.forbidden();
   }
 
@@ -278,7 +278,7 @@ async function listScopedTrainees(viewer: AuthUser, programId?: string, batchId?
 }
 
 async function listFilterOptions(viewer: AuthUser) {
-  if (viewer.role === Role.TRAINEE) {
+  if (isLearner(viewer.role)) {
     throw ApiError.forbidden();
   }
 
@@ -331,7 +331,7 @@ export const appUsageService = {
   },
 
   async heartbeat(user: AuthUser, input: UsageHeartbeatInput, now = new Date()) {
-    if (user.role !== Role.TRAINEE) {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
 
@@ -412,7 +412,7 @@ export const appUsageService = {
     },
     now = new Date(),
   ): Promise<{ analytics: AppUsageAnalytics }> {
-    if (viewer.role === Role.TRAINEE) {
+    if (isLearner(viewer.role)) {
       throw ApiError.forbidden();
     }
 

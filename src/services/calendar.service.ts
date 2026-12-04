@@ -6,6 +6,7 @@ import { enrollmentService } from "./enrollment.service";
 import { programService } from "./program.service";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
+import { isLearner } from "../utils/roles";
 import { ACTIVE_STATUS_FILTER } from "../utils/enrollment-status";
 import { givenAssignmentService } from "./given-assignment.service";
 
@@ -229,7 +230,7 @@ async function eventsForPrograms(
     const mine = enrollments.filter(
       (row) =>
         programIds.includes(row.programId) &&
-        (!options.batchIds || options.batchIds.length === 0 || options.batchIds.includes(row.batchId)),
+        (!options.batchIds || options.batchIds.length === 0 || (row.batchId != null && options.batchIds.includes(row.batchId))),
     );
     const requirements = await prisma.individualRequirement.findMany({
       where: { enrollmentId: { in: mine.map((row) => row.id) }, deadline: { not: null } },
@@ -374,7 +375,7 @@ async function filtersForPrograms(programIds: string[]): Promise<TrainerCalendar
       id: row.user.id,
       name: row.user.name,
       programId: row.programId,
-      batchId: row.batchId,
+      batchId: row.batch!.id,
       batchName: row.batch!.name,
     }));
 
@@ -385,7 +386,7 @@ const calendarCache = new Map<string, { at: number; value: Awaited<ReturnType<ty
 const CALENDAR_TTL_MS = 20_000;
 
 async function loadCalendar(user: AuthUser) {
-    if (user.role === "TRAINEE") {
+    if (isLearner(user.role)) {
       await enrollmentService.ensureVisibleEnrollments(user.id);
       const enrollments = await enrollmentRepository.findByUser(user.id);
       const enrollmentsForScope = enrollments.filter(
@@ -393,7 +394,7 @@ async function loadCalendar(user: AuthUser) {
           (row.program.status === "APPROVED" || row.program.status === "PUBLISHED") && Boolean(row.batchId),
       );
       const programIds = [...new Set(enrollmentsForScope.map((row) => row.programId))];
-      const batchIds = [...new Set(enrollmentsForScope.map((row) => row.batchId))];
+      const batchIds = [...new Set(enrollmentsForScope.map((row) => row.batchId).filter((id): id is string => Boolean(id)))];
       const [events, holidays, activities, given] = await Promise.all([
         eventsForPrograms(programIds, { traineeUserId: user.id, batchIds }),
         holidayEvents(),

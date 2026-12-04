@@ -60,6 +60,29 @@ export const programBatchRepository = {
     });
   },
 
+  /** Root and linked course batches that belong to this program (for grading / roster scopes). */
+  listBatchesOnProgram(programId: string) {
+    return prisma.programBatch.findMany({
+      where: { programId },
+      include: {
+        program: { select: { id: true, title: true, status: true } },
+        trainers: batchTrainersInclude,
+        linkedBatches: {
+          select: {
+            id: true,
+            programId: true,
+            sortOrder: true,
+            createdAt: true,
+            program: { select: { id: true, title: true } },
+          },
+          orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+        },
+        _count: { select: { enrollments: { where: { status: ACTIVE_STATUS_FILTER } } } },
+      },
+      orderBy: [{ linkedFromBatchId: "asc" }, { createdAt: "asc" }],
+    });
+  },
+
   create(
     data: {
       programId: string;

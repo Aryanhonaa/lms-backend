@@ -4,13 +4,17 @@ export function isProgramReviewer(role: Role): boolean {
   return role === Role.SUPER_ADMIN || role === Role.ADMIN;
 }
 
+export function isLearner(role: Role): boolean {
+  return role === Role.TRAINEE || role === Role.SALES_EXECUTIVE;
+}
+
 export function isPlatformGovernor(role: Role): boolean {
   return role === Role.SUPER_ADMIN;
 }
 
 export function creatableRolesFor(actor: Role): Role[] {
   if (actor === Role.SUPER_ADMIN) {
-    return [Role.ADMIN, Role.TRAINER, Role.TRAINEE, Role.TEAM_LEAD];
+    return [Role.ADMIN, Role.TRAINER, Role.TRAINEE, Role.TEAM_LEAD, Role.SALES_EXECUTIVE];
   }
   if (actor === Role.ADMIN) {
     return [Role.TRAINER, Role.TRAINEE];
@@ -31,7 +35,7 @@ export function canCreateRole(actor: Role, target: Role): boolean {
 
 export function deletableRolesFor(actor: Role): Role[] {
   if (actor === Role.SUPER_ADMIN) {
-    return [Role.SUPER_ADMIN, Role.ADMIN, Role.TRAINER, Role.TRAINEE, Role.TEAM_LEAD];
+    return [Role.SUPER_ADMIN, Role.ADMIN, Role.TRAINER, Role.TRAINEE, Role.TEAM_LEAD, Role.SALES_EXECUTIVE];
   }
   if (actor === Role.ADMIN) {
     return [Role.TRAINER, Role.TRAINEE];

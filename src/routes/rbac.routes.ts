@@ -32,6 +32,7 @@ import { requireAuth } from "../middleware/require-auth";
 import { requireRole } from "../middleware/require-role";
 import { validateBody } from "../middleware/validate-body";
 import { asyncHandler } from "../utils/async-handler";
+import { ApiError } from "../utils/api-error";
 import {
   answerVisibilitySchema,
   assignmentSubmissionSchema,
@@ -74,7 +75,8 @@ import { createCalendarActivitySchema } from "../validators/calendar.validators"
 import { swotController } from "../controllers/swot.controller";
 import { auditController } from "../controllers/audit.controller";
 import { trainerProgramRouter } from "./program.routes";
-import { mountHandoverRoutes, mountTrainerFeedbackRoutes } from "./team-lead.routes";
+import { mountHandoverRoutes, mountTrainerFeedbackRoutes, teamLeadRouter } from "./team-lead.routes";
+import { mountSalesExecutiveRoutes } from "./sales-executive.routes";
 
 const auditUpload = multer({
   storage: multer.memoryStorage(),
@@ -203,6 +205,7 @@ adminRouter.patch(
 adminRouter.get("/analytics/app-usage", asyncHandler(appUsageController.analytics));
 mountBatchTrackerRoutes(adminRouter);
 mountHandoverRoutes(adminRouter);
+mountSalesExecutiveRoutes(teamLeadRouter, adminRouter);
 adminRouter.patch("/batches/:batchId", validateBody(batchSchema.partial()), asyncHandler(batchController.update));
 adminRouter.post("/teams", validateBody(teamSchema), asyncHandler(teamController.create));
 adminRouter.patch("/teams/:teamId", validateBody(updateTeamSchema), asyncHandler(teamController.update));
@@ -361,13 +364,21 @@ mountTrainerFeedbackRoutes(trainerRouter);
 trainerRouter.use(trainerProgramRouter);
 
 export const traineeRouter = Router();
-traineeRouter.use(requireAuth, requireRole("TRAINEE"));
+traineeRouter.use(requireAuth, requireRole("TRAINEE", "SALES_EXECUTIVE"));
 traineeRouter.get("/dashboard", asyncHandler(traineeController.getDashboard));
 traineeRouter.get("/search", asyncHandler(traineeController.search));
 traineeRouter.get("/usage/config", asyncHandler(appUsageController.config));
 traineeRouter.post("/usage/heartbeat", validateBody(usageHeartbeatSchema), asyncHandler(appUsageController.heartbeat));
 traineeRouter.post("/usage/end", asyncHandler(appUsageController.end));
 traineeRouter.get("/enrollments", asyncHandler(learningController.listEnrollments));
+traineeRouter.post("/programs/:programId/enroll", asyncHandler(async (req, res, next) => {
+  if (req.user?.role === "SALES_EXECUTIVE") {
+    next(ApiError.forbidden("Sales Executives cannot enroll themselves. Your Team Lead requests courses for you."));
+    return;
+  }
+  next(ApiError.forbidden("Enrollment is assigned by your trainer."));
+  void res;
+}));
 traineeRouter.get("/progress", asyncHandler(progressController.list));
 traineeRouter.get("/programs/:programId/progress", asyncHandler(progressController.getProgram));
 traineeRouter.get("/programs/:programId", asyncHandler(learningController.getProgram));
@@ -433,7 +444,6 @@ traineeRouter.get("/feedback/:id", asyncHandler(feedbackController.get));
 traineeRouter.get("/announcements", asyncHandler(announcementController.list));
 traineeRouter.get("/notifications", asyncHandler(announcementController.inbox));
 traineeRouter.post("/notifications/read", asyncHandler(announcementController.markRead));
-traineeRouter.get("/swot", asyncHandler(swotController.traineeShared));
 traineeRouter.get("/certificates", asyncHandler(certificateController.listMine));
 traineeRouter.get("/certificates/:certificateId", asyncHandler(certificateController.getMine));
 traineeRouter.get("/programs/:programId/certificate", asyncHandler(certificateController.status));

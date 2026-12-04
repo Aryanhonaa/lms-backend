@@ -13,7 +13,7 @@ import { orderedBatchCourses } from "../utils/course-sequence";
 import { isExitedEnrollment } from "../utils/enrollment-status";
 import { blendLeaderboardScore, roundScore } from "../utils/leaderboard-score";
 import { ApiError } from "../utils/api-error";
-import { isProgramReviewer } from "../utils/roles";
+import { isLearner, isProgramReviewer } from "../utils/roles";
 
 const QUIZ_KINDS: QuizKind[] = [QuizKind.PRACTICE_QUIZ, QuizKind.WEEKLY_QUIZ];
 const EXAM_KINDS: QuizKind[] = [QuizKind.WEEKLY_EXAM, QuizKind.FINAL_EXAM];
@@ -327,7 +327,7 @@ async function boardsForRootBatches(
 
 export const leaderboardService = {
   async filtersForTrainee(user: AuthUser) {
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     const { roots } = await resolveTraineeRoots(user.id);
@@ -351,7 +351,7 @@ export const leaderboardService = {
   },
 
   async forTrainee(user: AuthUser, programId?: string, batchId?: string) {
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     const { roots, enrollments } = await resolveTraineeRoots(user.id);

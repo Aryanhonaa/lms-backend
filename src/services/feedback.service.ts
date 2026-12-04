@@ -10,6 +10,7 @@ import { enrollmentRepository } from "../repositories/enrollment.repository";
 import { certificateService } from "./certificate.service";
 import { programService } from "./program.service";
 import type { AuthUser } from "../types";
+import { isLearner } from "../utils/roles";
 import { ApiError } from "../utils/api-error";
 import { isExitedEnrollment } from "../utils/enrollment-status";
 
@@ -144,7 +145,7 @@ async function resolveTarget(userId: string, input: SubmitInput) {
 
 export const feedbackService = {
   async options(user: AuthUser) {
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     const enrollments = await enrollmentRepository.findByUser(user.id);
@@ -209,7 +210,7 @@ export const feedbackService = {
   },
 
   async submit(user: AuthUser, input: SubmitInput) {
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     const target = await resolveTarget(user.id, input);
@@ -236,7 +237,7 @@ export const feedbackService = {
   },
 
   async listMine(user: AuthUser) {
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     const rows = await feedbackRepository.listForAuthor(user.id);
@@ -248,7 +249,7 @@ export const feedbackService = {
     if (!row) {
       throw ApiError.notFound("Feedback not found");
     }
-    if (user.role === "TRAINEE") {
+    if (isLearner(user.role)) {
       if (row.authorUserId !== user.id) {
         throw ApiError.notFound("Feedback not found");
       }

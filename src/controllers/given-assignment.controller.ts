@@ -15,12 +15,14 @@ export const givenAssignmentController = {
   },
 
   async roster(req: Request, res: Response) {
-    const batchId = queryString(req, "batchId");
-    if (!batchId) {
-      sendSuccess(res, { trainees: [] });
-      return;
-    }
-    sendSuccess(res, await givenAssignmentService.roster(req.user!, batchId));
+    sendSuccess(
+      res,
+      await givenAssignmentService.roster(req.user!, {
+        batchId: queryString(req, "batchId"),
+        scope: queryString(req, "scope"),
+        programId: queryString(req, "programId"),
+      }),
+    );
   },
 
   async listForTrainer(req: Request, res: Response) {

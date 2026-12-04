@@ -58,7 +58,7 @@ async function runBackfillFamilyEnrollments(userId: string) {
       batch: { select: { id: true, linkedFromBatchId: true } },
     },
   });
-  const rootIds = [...new Set(enrollments.map((row) => row.batch.linkedFromBatchId ?? row.batch.id))];
+  const rootIds = [...new Set(enrollments.flatMap((row) => (row.batch ? [row.batch.linkedFromBatchId ?? row.batch.id] : [])))];
   for (const rootId of rootIds) {
     const root = await programBatchRepository.findById(rootId);
     if (!root) {
@@ -70,7 +70,7 @@ async function runBackfillFamilyEnrollments(userId: string) {
     }
     const source =
       enrollments.find((row) => row.batchId === root.id && !isExitedEnrollment(row.status)) ??
-      enrollments.find((row) => memberIds.includes(row.batchId) && !isExitedEnrollment(row.status));
+      enrollments.find((row) => row.batchId != null && memberIds.includes(row.batchId) && !isExitedEnrollment(row.status));
     if (!source) {
       continue;
     }

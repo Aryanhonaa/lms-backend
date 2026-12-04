@@ -6,25 +6,33 @@ const attachmentSchema = z.object({
 });
 
 const targetSchema = z.object({
-  type: z.enum(["BATCH", "TRAINEES"]),
+  type: z.enum(["BATCH", "TRAINEES", "SALES_EXECUTIVES"]),
   traineeIds: z.array(z.string().uuid()).max(200).optional(),
   includeFuture: z.boolean().optional(),
+  /** When true with SALES_EXECUTIVES, assign every Sales Executive linked to this trainer. */
+  all: z.boolean().optional(),
 });
 
-export const createGivenAssignmentSchema = z.object({
-  title: z.string().trim().min(1).max(160),
-  instructions: z.string().trim().max(20000).optional().default(""),
-  batchId: z.string().uuid(),
-  programId: z.string().uuid().nullable().optional(),
-  dueAt: z.string().datetime().nullable().optional(),
-  maxMarks: z.number().int().min(1).max(1000).nullable().optional(),
-  allowLate: z.boolean().optional().default(true),
-  includeFuture: z.boolean().optional().default(false),
-  submissionType: z.enum(["TEXT", "FILE", "LINK", "ANY"]).optional().default("TEXT"),
-  attachments: z.array(attachmentSchema).max(8).optional().default([]),
-  status: z.enum(["DRAFT", "PUBLISHED"]).optional().default("DRAFT"),
-  target: targetSchema,
-});
+export const createGivenAssignmentSchema = z
+  .object({
+    title: z.string().trim().min(1).max(160),
+    instructions: z.string().trim().max(20000).optional().default(""),
+    batchId: z.string().uuid().nullable().optional(),
+    programId: z.string().uuid().nullable().optional(),
+    dueAt: z.string().datetime().nullable().optional(),
+    maxMarks: z.number().int().min(1).max(1000).nullable().optional(),
+    allowLate: z.boolean().optional().default(true),
+    includeFuture: z.boolean().optional().default(false),
+    submissionType: z.enum(["TEXT", "FILE", "LINK", "ANY"]).optional().default("TEXT"),
+    attachments: z.array(attachmentSchema).max(8).optional().default([]),
+    status: z.enum(["DRAFT", "PUBLISHED"]).optional().default("DRAFT"),
+    target: targetSchema,
+  })
+  .superRefine((value, ctx) => {
+    if (value.target.type !== "SALES_EXECUTIVES" && !value.batchId) {
+      ctx.addIssue({ code: "custom", path: ["batchId"], message: "Choose a batch." });
+    }
+  });
 
 export const updateGivenAssignmentSchema = z.object({
   title: z.string().trim().min(1).max(160).optional(),

@@ -276,7 +276,7 @@ function gradeAnswers(quiz: QuizRecord, snapshot: SnapshotItem[], answers: Answe
     }
     total += question.points;
     if (question.type === QuestionType.WRITTEN) {
-      const text = answer?.text ?? "";
+      const text = (answer?.text ?? "").trim();
       return {
         questionId: question.id,
         selectedOptionIds: [],
@@ -481,14 +481,14 @@ async function resolveTraineeBatchId(userId: string, programId: string, preferre
   }
   // A previous attempt must not pull new work onto an older batch of the same course.
   const { enrollment } = await progressService.requireEnrollment(userId, programId);
-  return enrollment.batchId;
+  return enrollment.batchId ?? undefined;
 }
 
 async function catalogForQuiz(user: AuthUser, quiz: QuizRecord, preferredBatchId?: string) {
   const programId = programIdFromQuiz(quiz);
   const batchId = await resolveTraineeBatchId(user.id, programId, preferredBatchId);
-  const { enrollment } = await progressService.requireEnrollment(user.id, programId, batchId);
-  const view = await progressService.getComputation(user, programId, enrollment.batchId);
+  const { enrollment } = await progressService.requireEnrollment(user.id, programId, batchId ?? undefined);
+  const view = await progressService.getComputation(user, programId, enrollment.batchId ?? undefined);
   const access = progressService.quizAccess(view, quiz.id);
   const attempts = await assessmentRepository.findAttemptsForEnrollment(view.enrollment.id, quiz.id);
   const open = attempts.find((row) => row.status === AssessmentAttemptStatus.IN_PROGRESS);
@@ -568,7 +568,7 @@ export const assessmentService = {
       const quizzes = quizzesByProgram.get(enrollment.programId) ?? [];
       for (const quiz of quizzes) {
         try {
-          const catalog = await catalogForQuiz(user, quiz, enrollment.batchId);
+          const catalog = await catalogForQuiz(user, quiz, enrollment.batchId ?? undefined);
           const key = `${quiz.id}:${enrollment.batchId}`;
           const current = byQuiz.get(key);
           if (!current || catalogPreference(catalog) > catalogPreference(current)) {
@@ -601,8 +601,8 @@ export const assessmentService = {
     const quiz = await requireQuiz(quizId);
     const programId = programIdFromQuiz(quiz);
     const resolvedBatchId = await resolveTraineeBatchId(user.id, programId, batchId);
-    const catalog = await catalogForQuiz(user, quiz, resolvedBatchId);
-    const view = await progressService.getComputation(user, programId, resolvedBatchId);
+    const catalog = await catalogForQuiz(user, quiz, resolvedBatchId ?? undefined);
+    const view = await progressService.getComputation(user, programId, resolvedBatchId ?? undefined);
 
     if (catalog.assessment.status === "LOCKED") {
       throw new ApiError(403, catalog.assessment.reason ?? "This assessment is locked", "CONTENT_LOCKED");
@@ -688,7 +688,7 @@ export const assessmentService = {
       answers: graded,
     });
 
-    await progressService.getComputation(user, programIdFromQuiz(attempt.quiz), attempt.enrollment.batchId);
+    await progressService.getComputation(user, programIdFromQuiz(attempt.quiz), attempt.enrollment.batchId ?? undefined);
     const closed = true;
     const revealKeys = await answersVisibleForBatch(attempt.quiz.id, attempt.enrollment.batchId);
 
@@ -744,17 +744,41 @@ export const assessmentService = {
     const quizIds = quizzes.map((quiz) => quiz.id);
     const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
     const [rows, pending, gradedThisWeek] = await Promise.all([
-      assessmentRepository.findGradingQueue(quizIds, view, view === "graded" ? weekAgo : undefined, scope.batchId),
+      assessmentRepository.findGradingQueue(
+        quizIds,
+        view,
+        view === "graded" ? weekAgo : undefined,
+        scope.batchId,
+        scope.directEnrollmentIds,
+      ),
       assessmentRepository.countPendingReviewForPrograms(scope.programIds, scope.batchId),
       assessmentRepository.countGradedSince(quizIds, weekAgo, scope.batchId),
     ]);
 
-    const items = rows.flatMap((row) => {
+    const latestByEnrollment = new Map<string, (typeof rows)[number]>();
+    for (const row of rows) {
+      const key = `${row.quizId}:${row.enrollmentId}`;
+      const current = latestByEnrollment.get(key);
+      if (!current || row.attemptNumber > current.attemptNumber) {
+        latestByEnrollment.set(key, row);
+      }
+    }
+
+    const items = [...latestByEnrollment.values()].flatMap((row) => {
       const quiz = quizById.get(row.quizId);
       if (!quiz) {
         return [];
       }
-      const writtenAnswers = row.answers.filter((answer) => answer.textAnswer !== null);
+      const writtenAnswers = row.answers.filter(
+        (answer) => typeof answer.textAnswer === "string" && answer.textAnswer.trim().length > 0,
+      );
+      const pendingAnswers = row.answers.filter(
+        (answer) => answer.needsReview && typeof answer.textAnswer === "string" && answer.textAnswer.trim().length > 0,
+      );
+      // Skip phantom pending rows (blank written answers marked for review, or superseded data).
+      if (view === "pending" && pendingAnswers.length === 0) {
+        return [];
+      }
       return [
         {
           attemptId: row.id,
@@ -767,7 +791,7 @@ export const assessmentService = {
           gradedAt: row.gradedAt,
           gradedBy: row.gradedBy ?? null,
           enrollmentId: row.enrollmentId,
-          pendingAnswerCount: row.answers.filter((answer) => answer.needsReview).length,
+          pendingAnswerCount: pendingAnswers.length,
           writtenAnswerCount: writtenAnswers.length,
           trainee: row.enrollment.user,
           batch: row.enrollment.batch,
@@ -811,8 +835,8 @@ export const assessmentService = {
       throw ApiError.badRequest("Assessment does not belong to that course");
     }
     await programService.requireTrainerOnProgram(user, programId);
-    const attempts = await assessmentRepository.findAttemptsForQuiz(quiz.id, scope.batchId);
-    const enrollments = await enrollmentRepository.findRoster(programId, scope.batchId);
+    const attempts = await assessmentRepository.findAttemptsForQuiz(quiz.id, scope.batchId, scope.directEnrollmentIds);
+    const enrollments = await enrollmentRepository.findRoster(programId, scope.batchId, scope.directEnrollmentIds);
     const byEnrollment = new Map<string, typeof attempts>();
     for (const row of attempts) {
       const list = byEnrollment.get(row.enrollmentId) ?? [];
@@ -824,8 +848,11 @@ export const assessmentService = {
       const traineeAttempts = [...(byEnrollment.get(enrollment.id) ?? [])].sort(
         (a, b) => b.attemptNumber - a.attemptNumber,
       );
-      const latestClosed = traineeAttempts.find((row) => closedStatuses(row.status)) ?? null;
-      const latest = latestClosed ?? traineeAttempts[0] ?? null;
+      const closedAttempts = traineeAttempts.filter((row) => closedStatuses(row.status));
+      // Prefer the newest paper that still needs written grading so Review matches the queue.
+      const latestNeedingReview = closedAttempts.find((row) => row.needsReview) ?? null;
+      const latestClosed = closedAttempts[0] ?? null;
+      const latest = latestNeedingReview ?? latestClosed ?? traineeAttempts[0] ?? null;
       return {
         enrollmentId: enrollment.id,
         trainee: enrollment.user,

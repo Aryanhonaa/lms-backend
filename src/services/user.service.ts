@@ -65,6 +65,15 @@ export const userService = {
     if (input.role === Role.TEAM_LEAD && !teamName) {
       throw ApiError.badRequest("A team name is required for a Team Lead.");
     }
+    if (input.role === Role.SALES_EXECUTIVE) {
+      if (!input.managedByTeamLeadId) {
+        throw ApiError.badRequest("Choose the Team Lead who manages this Sales Executive.");
+      }
+      const lead = await prisma.user.findUnique({ where: { id: input.managedByTeamLeadId } });
+      if (!lead || lead.role !== Role.TEAM_LEAD || !lead.isActive) {
+        throw ApiError.badRequest("Choose an active Team Lead.");
+      }
+    }
 
     try {
       const created = await prisma.$transaction(async (tx) => {
@@ -75,6 +84,7 @@ export const userService = {
             passwordHash,
             role: input.role,
             canHandOver: input.role === Role.ADMIN,
+            managedByTeamLeadId: input.role === Role.SALES_EXECUTIVE ? input.managedByTeamLeadId : null,
           },
           select: userPublicSelect,
         });

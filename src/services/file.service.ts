@@ -10,7 +10,7 @@ import { programService } from "./program.service";
 import { progressService } from "./progress.service";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
-import { isProgramReviewer } from "../utils/roles";
+import { isLearner, isProgramReviewer } from "../utils/roles";
 import { safeDownloadName } from "../utils/submission-files";
 
 export type CurriculumItemType = "VIDEO" | "RESOURCE" | "REEL";
@@ -387,7 +387,7 @@ export const fileService = {
     batchId?: string,
   ) {
     const record = await loadCurriculumItem(itemType, itemId);
-    if (user.role === "TRAINEE") {
+    if (isLearner(user.role)) {
       await assertTraineeItemUnlocked(user, itemType, itemId, record.day.week.programId, batchId);
     } else if (user.role === "TRAINER") {
       await programService.requireTrainerOnProgram(user, record.day.week.programId);
@@ -560,7 +560,7 @@ export const fileService = {
       throw ApiError.notFound("File not found");
     }
 
-    if (user.role === "TRAINEE") {
+    if (isLearner(user.role)) {
       if (attachment.lessonId) {
         await assertTraineeLessonUnlocked(user, attachment.lessonId, programId, batchId);
       } else if (attachment.assignmentId) {
@@ -579,7 +579,7 @@ export const fileService = {
     }
 
     const role =
-      user.role === "TRAINEE"
+      isLearner(user.role)
         ? "trainee"
         : user.role === "TRAINER"
           ? "trainer"

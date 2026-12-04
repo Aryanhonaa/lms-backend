@@ -8,6 +8,7 @@ import { enrollmentRepository } from "../repositories/enrollment.repository";
 import { enrollmentService } from "./enrollment.service";
 import { programService } from "./program.service";
 import { isExitedEnrollment } from "../utils/enrollment-status";
+import { isLearner } from "../utils/roles";
 import {
   academicRequirementsMet,
   certificateEligibilityService,
@@ -53,7 +54,7 @@ export type PendingCourseReview = {
 
 function pendingReviewFrom(
   eligibility: CertificateEligibility,
-  enrollment: { id: string; batchId: string; batch?: { name: string } | null },
+  enrollment: { id: string; batchId: string | null; batch?: { name: string } | null },
   familyAcademicsReady: boolean,
 ): PendingCourseReview | null {
   const review = eligibility.requirements.find((row) => row.key === COURSE_REVIEW_REQUIREMENT_KEY);
@@ -69,7 +70,7 @@ function pendingReviewFrom(
     enrollmentId: enrollment.id,
     programId: eligibility.program.id,
     programTitle: eligibility.program.title,
-    batchId: enrollment.batchId,
+    batchId: enrollment.batchId ?? "",
     batchName: enrollment.batch?.name ?? "",
   };
 }
@@ -163,6 +164,14 @@ async function loadAssignmentFamily(enrollmentId: string): Promise<AssignmentFam
   });
   if (!enrollment) {
     throw ApiError.notFound("Enrollment not found");
+  }
+  if (!enrollment.batch) {
+    return {
+      assignedEnrollmentIds: [enrollment.id],
+      primaryEnrollmentId: enrollment.id,
+      courseTitles: [],
+      missingAssigned: false,
+    };
   }
 
   const primaryBatchId = enrollment.batch.linkedFromBatchId ?? enrollment.batch.id;
@@ -276,7 +285,7 @@ export const certificateService = {
   },
 
   async listForTrainee(user: AuthUser) {
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     await enrollmentService.ensureVisibleEnrollments(user.id);
@@ -288,7 +297,7 @@ export const certificateService = {
         continue;
       }
       const familyKey = enrollment.batch?.linkedFromBatchId ?? enrollment.batchId;
-      if (seenFamilies.has(familyKey)) {
+      if (!familyKey || seenFamilies.has(familyKey)) {
         continue;
       }
       seenFamilies.add(familyKey);
@@ -330,7 +339,11 @@ export const certificateService = {
         where: { id: row.enrollmentId },
         select: { batchId: true },
       });
-      if (!enrollment || !(await familyFullyPassed(user.id, enrollment.batchId))) {
+      if (!enrollment) {
+        continue;
+      }
+      const passed = enrollment.batchId ? await familyFullyPassed(user.id, enrollment.batchId) : true;
+      if (!passed) {
         continue;
       }
       certificates.push(toOwned(row));
@@ -339,7 +352,7 @@ export const certificateService = {
   },
 
   async getForTrainee(user: AuthUser, certificateId: string) {
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     const row = await certificateRepository.findByCertificateId(normalizeCertificateId(certificateId));
@@ -350,7 +363,7 @@ export const certificateService = {
   },
 
   async statusForProgram(user: AuthUser, programId: string, batchId?: string) {
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     const { enrollment } = await (await import("./progress.service")).progressService.requireEnrollment(

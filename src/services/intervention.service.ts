@@ -15,7 +15,7 @@ import { programService } from "./program.service";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
 import { isExitedEnrollment } from "../utils/enrollment-status";
-import { isProgramReviewer } from "../utils/roles";
+import { isLearner, isProgramReviewer } from "../utils/roles";
 
 const EXAM_KINDS: QuizKind[] = [QuizKind.WEEKLY_EXAM, QuizKind.FINAL_EXAM];
 
@@ -68,7 +68,9 @@ function toFlagPayload(
     resolvedAt: flag.resolvedAt,
     trainee: person(flag.enrollment.user),
     program: { id: flag.program.id, title: flag.program.title },
-    batch: { id: flag.enrollment.batch.id, name: flag.enrollment.batch.name },
+    batch: flag.enrollment.batch
+      ? { id: flag.enrollment.batch.id, name: flag.enrollment.batch.name }
+      : { id: "direct", name: "Direct Enrollment" },
     enrollmentId: flag.enrollmentId,
     openRequirements: flag.requirements.filter((row) => row.status !== IndividualRequirementStatus.COMPLETED).length,
   };
@@ -92,7 +94,9 @@ function toRequirementPayload(
     trainee: person(row.enrollment.user),
     trainer: person(row.assignedBy),
     program: { id: row.enrollment.program.id, title: row.enrollment.program.title },
-    batch: { id: row.enrollment.batch.id, name: row.enrollment.batch.name },
+    batch: row.enrollment.batch
+      ? { id: row.enrollment.batch.id, name: row.enrollment.batch.name }
+      : { id: "direct", name: "Direct Enrollment" },
     enrollmentId: row.enrollmentId,
     interventionFlagId: row.interventionFlagId,
   };
@@ -217,7 +221,7 @@ export const interventionService = {
   },
 
   async listFlags(user: AuthUser, status?: InterventionStatus) {
-    if (user.role === "TRAINEE") {
+    if (isLearner(user.role)) {
       throw ApiError.forbidden();
     }
 
@@ -247,7 +251,7 @@ export const interventionService = {
   },
 
   async listTrainerEnrollments(user: AuthUser) {
-    if (user.role === "TRAINEE") {
+    if (isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     const programIds =
@@ -266,7 +270,7 @@ export const interventionService = {
   },
 
   async listRequirements(user: AuthUser) {
-    if (user.role === "TRAINEE") {
+    if (isLearner(user.role)) {
       const enrollments = await enrollmentRepository.findByUser(user.id);
       const rows = await individualRequirementRepository.listForEnrollments(enrollments.map((row) => row.id));
       await this.refreshOverdue(rows);
@@ -341,7 +345,7 @@ export const interventionService = {
 
   async startRequirement(user: AuthUser, id: string) {
     const row = await this.requireRequirementAccess(user, id);
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     if (row.status === IndividualRequirementStatus.COMPLETED) {
@@ -355,7 +359,7 @@ export const interventionService = {
 
   async completeRequirement(user: AuthUser, id: string) {
     const row = await this.requireRequirementAccess(user, id);
-    if (user.role !== "TRAINEE") {
+    if (!isLearner(user.role)) {
       throw ApiError.forbidden();
     }
     const saved = await individualRequirementRepository.update(id, {
@@ -377,7 +381,7 @@ export const interventionService = {
       return row;
     }
 
-    if (user.role === "TRAINEE") {
+    if (isLearner(user.role)) {
       if (row.enrollment.user.id !== user.id) {
         throw ApiError.notFound("Requirement not found");
       }

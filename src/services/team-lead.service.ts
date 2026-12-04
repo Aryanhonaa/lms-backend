@@ -360,7 +360,20 @@ export const teamLeadService = {
       include: { lesson: { select: { title: true } }, quiz: { select: { title: true } } },
       orderBy: { createdAt: "desc" },
     });
-    return { program, readOnly: true as const, feedback };
+    // Team Leads may review materials, but not quiz/exam content or questions.
+    const withoutQuizzes = {
+      ...program,
+      quizzes: [],
+      weeks: program.weeks.map((week) => ({
+        ...week,
+        quizzes: [],
+        days: week.days.map((day) => ({
+          ...day,
+          quizzes: [],
+        })),
+      })),
+    };
+    return { program: withoutQuizzes, readOnly: true as const, feedback };
   },
 
   async addFeedback(
@@ -387,7 +400,8 @@ export const teamLeadService = {
         comment,
         rating: input.rating ?? null,
         lessonId: input.lessonId || null,
-        quizId: input.quizId || null,
+        // Team Leads cannot attach feedback to quizzes/exams.
+        quizId: null,
       },
       include: { lesson: { select: { title: true } }, quiz: { select: { title: true } } },
     });

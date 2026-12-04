@@ -1,4 +1,6 @@
+import { Role } from "../generated/prisma";
 import { env, SESSION_COOKIE_NAME, SESSION_TTL_MS } from "../config/env";
+import { prisma } from "../config/prisma";
 import { sessionRepository } from "../repositories/session.repository";
 import { userRepository } from "../repositories/user.repository";
 import { fileStorage } from "../storage";
@@ -20,6 +22,14 @@ async function serializeAuthUser(user: {
   avatarUrl?: string | null;
   createdAt: Date;
 }): Promise<AuthUser> {
+  let teamName: string | null = null;
+  if (user.role === Role.TEAM_LEAD) {
+    const team = await prisma.team.findFirst({
+      where: { teamLeadId: user.id, isActive: true },
+      select: { name: true },
+    });
+    teamName = team?.name ?? null;
+  }
   return {
     id: user.id,
     name: user.name,
@@ -27,6 +37,7 @@ async function serializeAuthUser(user: {
     role: user.role,
     avatarUrl: await resolveAvatarUrl(user.avatarUrl ?? null),
     createdAt: user.createdAt,
+    teamName,
   };
 }
 

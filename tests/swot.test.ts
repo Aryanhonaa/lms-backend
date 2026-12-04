@@ -117,7 +117,7 @@ describe("trainee SWOT", () => {
     const second = await request(app)
       .post(`/api/v1/trainer/trainees/${traineeId}/swot`)
       .set("Cookie", trainerCookie)
-      .send({ batchId, opportunities: "More practice", sharedWithTrainee: true });
+      .send({ opportunities: "More practice", sharedWithTrainee: true });
     expect(second.status).toBe(201);
 
     const listed = await request(app)
@@ -149,13 +149,78 @@ describe("trainee SWOT", () => {
     expect(traineeWrite.status).toBe(403);
 
     const hidden = await request(app).get("/api/v1/trainee/swot").set("Cookie", traineeCookie);
-    expect(hidden.status).toBe(200);
-    expect(hidden.body.data.swots).toHaveLength(1);
-    expect(hidden.body.data.swots[0].sharedWithTrainee).toBe(true);
-    expect(hidden.body.data.swots[0].opportunities).toBe("More practice");
+    expect(hidden.status).toBe(404);
 
     const admin = await request(app).get(`/api/v1/admin/trainees/${traineeId}/swot`).set("Cookie", adminCookie);
     expect(admin.status).toBe(200);
-    expect(admin.body.data.batches[0].history).toHaveLength(2);
+    expect(admin.body.data.history).toHaveLength(2);  });
+
+  it("lets a DirectEnrollmentTrainer view and save SWOT for a Sales Executive", async () => {
+    const se = await prisma.user.create({
+      data: {
+        name: "Swot SE",
+        email: `swot.se.${suffix}@lms.local`,
+        role: Role.SALES_EXECUTIVE,
+        passwordHash: await hashPassword(password),
+      },
+    });
+    const program = await prisma.program.create({
+      data: {
+        title: `SE SWOT ${suffix}`,
+        description: "Direct enrollment SWOT",
+        category: "General",
+        difficulty: "BEGINNER",
+        durationWeeks: 1,
+        trainingMode: "PROGRESSION",
+        status: "PUBLISHED",
+        createdByUserId: trainerId,
+      },
+    });
+    const enrollment = await prisma.enrollment.create({
+      data: {
+        programId: program.id,
+        userId: se.id,
+        batchId: null,
+        enrolledByUserId: trainerId,
+      },
+    });
+    await prisma.directEnrollmentTrainer.create({
+      data: { enrollmentId: enrollment.id, trainerId },
+    });
+
+    const trainerCookie = await login(accounts.trainer.email);
+    const otherCookie = await login(accounts.other.email);
+
+    const listed = await request(app)
+      .get(`/api/v1/trainer/trainees/${se.id}/swot`)
+      .set("Cookie", trainerCookie);
+    expect(listed.status).toBe(200);
+    expect(listed.body.data.batches).toHaveLength(1);
+    expect(listed.body.data.batches[0].kind).toBe("direct");
+    expect(listed.body.data.batchId).toBe(enrollment.id);
+
+    const created = await request(app)
+      .post(`/api/v1/trainer/trainees/${se.id}/swot`)
+      .set("Cookie", trainerCookie)
+      .send({
+        batchId: enrollment.id,
+        strengths: "Handles objections well",
+        sharedWithTrainee: false,
+      });
+    expect(created.status).toBe(201);
+    expect(created.body.data.swot.batchId).toBe(enrollment.id);
+    expect(created.body.data.swot.strengths).toBe("Handles objections well");
+
+    const forbidden = await request(app)
+      .get(`/api/v1/trainer/trainees/${se.id}/swot`)
+      .set("Cookie", otherCookie);
+    expect(forbidden.status).toBe(403);
+
+    await prisma.traineeSwot.deleteMany({ where: { traineeId: se.id } });
+    await prisma.directEnrollmentTrainer.deleteMany({ where: { enrollmentId: enrollment.id } });
+    await prisma.enrollment.delete({ where: { id: enrollment.id } });
+    await prisma.program.delete({ where: { id: program.id } });
+    await prisma.session.deleteMany({ where: { userId: se.id } });
+    await prisma.user.delete({ where: { id: se.id } });
   });
 });

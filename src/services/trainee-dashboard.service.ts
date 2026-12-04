@@ -351,7 +351,11 @@ async function loadPendingAssignments(user: AuthUser) {
     .map((row) => ({
       id: row.id,
       title: row.title,
-      programTitle: row.program?.title ? `${row.batch.name} · ${row.program.title}` : row.batch.name,
+      programTitle: row.program?.title
+        ? row.batch
+          ? `${row.batch.name} · ${row.program.title}`
+          : row.program.title
+        : (row.batch?.name ?? "Sales Executives"),
       dueDate: row.dueAt,
       status: row.submission?.status ?? "NOT_STARTED",
       isLate: row.overdue,
@@ -391,7 +395,9 @@ async function loadAnswerReviews(userId: string) {
     return [];
   }
 
-  const byBatch = new Map(enrollments.map((row) => [row.batchId, row]));
+  const byBatch = new Map(
+    enrollments.flatMap((row) => (row.batchId ? [[row.batchId, row] as const] : [])),
+  );
   const releases = await prisma.quizBatchAnswerRelease.findMany({
     where: {
       answersVisible: true,

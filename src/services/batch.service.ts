@@ -448,7 +448,8 @@ export const batchService = {
     } else {
       await programService.requireTrainerOnProgram(user, programId);
     }
-    const batches = await programBatchRepository.listForProgram(programId);
+    // Include linked secondary-course batches so Review/grading can target the enrollment batch.
+    const batches = await programBatchRepository.listBatchesOnProgram(programId);
     return {
       batches: batches.map(toBatchPayload),
     };

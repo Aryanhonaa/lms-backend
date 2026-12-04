@@ -35,8 +35,4 @@ export const swotController = {
   async adminView(req: Request, res: Response) {
     sendSuccess(res, await swotService.adminView(routeParam(req, "userId")));
   },
-
-  async traineeShared(req: Request, res: Response) {
-    sendSuccess(res, await swotService.traineeShared(req.user!));
-  },
 };

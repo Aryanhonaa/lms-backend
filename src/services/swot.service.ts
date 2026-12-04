@@ -1,41 +1,63 @@
 import { Prisma, Role } from "../generated/prisma";
 import { prisma } from "../config/prisma";
+import { programService } from "./program.service";
 import type { AuthUser } from "../types";
 import { ApiError } from "../utils/api-error";
+import { isLearner } from "../utils/roles";
 import { saveSwotSchema, type SaveSwotInput } from "../validators/swot.validators";
 
 const swotSelect = {
   id: true,
   traineeId: true,
   batchId: true,
+  enrollmentId: true,
   strengths: true,
   weaknesses: true,
   opportunities: true,
   threats: true,
   notes: true,
-  sharedWithTrainee: true,
   createdAt: true,
   updatedAt: true,
   author: { select: { id: true, name: true } },
   batch: { select: { id: true, name: true, program: { select: { id: true, title: true } } } },
+  enrollment: { select: { id: true, program: { select: { id: true, title: true } } } },
 } satisfies Prisma.TraineeSwotSelect;
 
 type SwotRow = Prisma.TraineeSwotGetPayload<{ select: typeof swotSelect }>;
 
+type SwotScope = {
+  id: string;
+  name: string;
+  programId: string;
+  programTitle: string;
+  enrollmentId: string;
+  rootBatchId?: string;
+  rootBatchName?: string;
+  kind: "batch" | "direct";
+};
+
 function toSwot(row: SwotRow) {
+  const program = row.batch?.program ?? row.enrollment?.program;
+  if (!program) {
+    throw new Error("SWOT row is missing program context");
+  }
+  // API scope id: batch id for batch SWOTs, enrollment id for direct SWOTs.
+  const scopeId = row.batchId ?? row.enrollmentId;
+  if (!scopeId) {
+    throw new Error("SWOT row is missing scope");
+  }
   return {
     id: row.id,
     traineeId: row.traineeId,
-    batchId: row.batchId,
-    batchName: row.batch.name,
-    programId: row.batch.program.id,
-    programTitle: row.batch.program.title,
+    batchId: scopeId,
+    batchName: row.batch?.name ?? program.title,
+    programId: program.id,
+    programTitle: program.title,
     strengths: row.strengths,
     weaknesses: row.weaknesses,
     opportunities: row.opportunities,
     threats: row.threats,
     notes: row.notes,
-    sharedWithTrainee: row.sharedWithTrainee,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     author: row.author,
@@ -102,6 +124,34 @@ async function trainerCanAccessBatch(user: AuthUser, batchId: string) {
   return batch;
 }
 
+async function trainerCanAccessDirectEnrollment(user: AuthUser, enrollmentId: string) {
+  const enrollment = await prisma.enrollment.findUnique({
+    where: { id: enrollmentId },
+    select: {
+      id: true,
+      userId: true,
+      batchId: true,
+      status: true,
+      program: { select: { id: true, title: true } },
+      directTrainers: { select: { trainerId: true } },
+    },
+  });
+  if (!enrollment || enrollment.batchId !== null || enrollment.status === "REMOVED") {
+    throw ApiError.notFound("Enrollment not found");
+  }
+  if (user.role === Role.SUPER_ADMIN || user.role === Role.ADMIN) {
+    return enrollment;
+  }
+  if (enrollment.directTrainers.some((row) => row.trainerId === user.id)) {
+    return enrollment;
+  }
+  const courseIds = await programService.listProgramIdsForTrainer(user.id);
+  if (!courseIds.includes(enrollment.program.id)) {
+    throw ApiError.forbidden("Only trainers assigned to this course can view or edit SWOT.");
+  }
+  return enrollment;
+}
+
 async function requireEnrolled(traineeId: string, batchId: string) {
   const enrollment = await prisma.enrollment.findFirst({
     where: { userId: traineeId, batchId, status: { not: "REMOVED" } },
@@ -113,11 +163,12 @@ async function requireEnrolled(traineeId: string, batchId: string) {
   return enrollment;
 }
 
-async function accessibleBatches(user: AuthUser, traineeId: string) {
+async function accessibleScopes(user: AuthUser, traineeId: string): Promise<SwotScope[]> {
   const enrollments = await prisma.enrollment.findMany({
     where: { userId: traineeId, status: { not: "REMOVED" } },
     select: {
       id: true,
+      batchId: true,
       batch: {
         select: {
           id: true,
@@ -135,37 +186,82 @@ async function accessibleBatches(user: AuthUser, traineeId: string) {
           trainers: { select: { userId: true } },
         },
       },
+      program: { select: { id: true, title: true } },
+      directTrainers: { select: { trainerId: true } },
     },
     orderBy: { createdAt: "desc" },
   });
-  return enrollments
-    .filter((row) => {
-      if (user.role === Role.SUPER_ADMIN || user.role === Role.ADMIN) {
-        return true;
-      }
-      return (
+
+  const courseTrainerIds = new Set(
+    user.role === Role.TRAINER ? await programService.listProgramIdsForTrainer(user.id) : [],
+  );
+
+  const scopes: SwotScope[] = [];
+  for (const row of enrollments) {
+    if (row.batch) {
+      const allowed =
+        user.role === Role.SUPER_ADMIN ||
+        user.role === Role.ADMIN ||
         isTrainerOnBatch(user.id, row.batch) ||
-        (row.batch.linkedFrom ? isTrainerOnBatch(user.id, row.batch.linkedFrom) : false)
-      );
-    })
-    .map((row) => ({
-      id: row.batch.id,
-      name: row.batch.name,
-      programId: row.batch.program.id,
-      programTitle: row.batch.program.title,
+        (row.batch.linkedFrom ? isTrainerOnBatch(user.id, row.batch.linkedFrom) : false);
+      if (!allowed) {
+        continue;
+      }
+      scopes.push({
+        id: row.batch.id,
+        name: row.batch.name,
+        programId: row.batch.program.id,
+        programTitle: row.batch.program.title,
+        enrollmentId: row.id,
+        rootBatchId: row.batch.linkedFrom?.id ?? row.batch.id,
+        rootBatchName: row.batch.linkedFrom?.name ?? row.batch.name,
+        kind: "batch",
+      });
+      continue;
+    }
+
+    // Direct enrollment (Sales Executive) — no batch; assigned via DirectEnrollmentTrainer.
+    if (row.batchId !== null) {
+      continue;
+    }
+    const onCourse =
+      user.role === Role.SUPER_ADMIN ||
+      user.role === Role.ADMIN ||
+      row.directTrainers.some((trainer) => trainer.trainerId === user.id) ||
+      courseTrainerIds.has(row.program.id);
+    if (!onCourse) {
+      continue;
+    }
+    scopes.push({
+      id: row.id,
+      name: row.program.title,
+      programId: row.program.id,
+      programTitle: row.program.title,
       enrollmentId: row.id,
-      rootBatchId: row.batch.linkedFrom?.id ?? row.batch.id,
-      rootBatchName: row.batch.linkedFrom?.name ?? row.batch.name,
-    }));
+      rootBatchId: row.id,
+      rootBatchName: row.program.title,
+      kind: "direct",
+    });
+  }
+  return scopes;
 }
 
-async function versionsFor(traineeId: string, batchId: string) {
+async function versionsForTrainee(traineeId: string) {
   const rows = await prisma.traineeSwot.findMany({
-    where: { traineeId, batchId },
+    where: { traineeId },
     select: swotSelect,
     orderBy: { createdAt: "desc" },
   });
   return rows.map(toSwot);
+}
+
+function resolveScope(scopes: SwotScope[], scopeIdRaw?: string) {
+  if (!scopeIdRaw) {
+    return scopes[0];
+  }
+  return scopes.find(
+    (row) => row.id === scopeIdRaw || row.rootBatchId === scopeIdRaw || row.enrollmentId === scopeIdRaw,
+  );
 }
 
 export const swotService = {
@@ -176,25 +272,38 @@ export const swotService = {
       where: { id: traineeId },
       select: { id: true, name: true, email: true, role: true },
     });
-    if (!trainee || trainee.role !== Role.TRAINEE) {
+    if (!trainee || !isLearner(trainee.role)) {
       throw ApiError.notFound("Trainee not found");
     }
-    const batches = await accessibleBatches(user, traineeId);
+    const batches = await accessibleScopes(user, traineeId);
     if (batches.length === 0) {
-      throw ApiError.forbidden("Only trainers assigned to this trainee's batch can view SWOT.");
+      throw ApiError.forbidden("Only trainers assigned to this trainee can view SWOT.");
     }
-    // Accept either a course-batch id or the root family id from the trainees roster.
-    const requested = batchIdRaw
-      ? batches.find((row) => row.id === batchIdRaw || row.rootBatchId === batchIdRaw)
-      : undefined;
+    const requested = resolveScope(batches, batchIdRaw);
     if (batchIdRaw && !requested) {
-      await trainerCanAccessBatch(user, batchIdRaw);
-      throw ApiError.notFound("That trainee is not enrolled in this batch.");
+      // Distinguish "wrong trainee" vs "no access" for clearer errors.
+      const asBatch = await prisma.programBatch.findUnique({ where: { id: batchIdRaw }, select: { id: true } });
+      if (asBatch) {
+        await trainerCanAccessBatch(user, batchIdRaw);
+        throw ApiError.notFound("That trainee is not enrolled in this batch.");
+      }
+      const asEnrollment = await prisma.enrollment.findUnique({
+        where: { id: batchIdRaw },
+        select: { id: true, userId: true, batchId: true },
+      });
+      if (asEnrollment && asEnrollment.batchId === null) {
+        await trainerCanAccessDirectEnrollment(user, batchIdRaw);
+        if (asEnrollment.userId !== traineeId) {
+          throw ApiError.notFound("That trainee is not enrolled in this course.");
+        }
+      }
+      throw ApiError.notFound("Course or batch not found for this trainee.");
     }
     const anchor = requested ?? batches[0];
-    const root = batches.find((row) => row.id === anchor.rootBatchId);
+    const root =
+      anchor.kind === "batch" ? batches.find((row) => row.id === anchor.rootBatchId) : undefined;
     const batchId = root?.id ?? anchor.id;
-    const history = await versionsFor(traineeId, batchId);
+    const history = await versionsForTrainee(traineeId);
     return {
       trainee: { id: trainee.id, name: trainee.name, email: trainee.email },
       batchId,
@@ -206,26 +315,40 @@ export const swotService = {
 
   async createVersion(user: AuthUser, traineeId: string, body: unknown) {
     const input = parseSave(body);
-    await trainerCanAccessBatch(user, input.batchId);
-    await requireEnrolled(traineeId, input.batchId);
     const trainee = await prisma.user.findUnique({
       where: { id: traineeId },
       select: { id: true, role: true },
     });
-    if (!trainee || trainee.role !== Role.TRAINEE) {
+    if (!trainee || !isLearner(trainee.role)) {
       throw ApiError.notFound("Trainee not found");
     }
+
+    const scopes = await accessibleScopes(user, traineeId);
+    if (scopes.length === 0) {
+      throw ApiError.forbidden("Only trainers assigned to this trainee can edit SWOT.");
+    }
+    // One SWOT per trainee; the scope only records where the author was working.
+    const scope = resolveScope(scopes, input.batchId) ?? scopes[0];
+
+    if (scope.kind === "batch") {
+      await trainerCanAccessBatch(user, scope.id);
+      await requireEnrolled(traineeId, scope.id);
+    } else {
+      await trainerCanAccessDirectEnrollment(user, scope.enrollmentId);
+    }
+
     const created = await prisma.traineeSwot.create({
       data: {
         traineeId,
-        batchId: input.batchId,
+        batchId: scope.kind === "batch" ? scope.id : null,
+        enrollmentId: scope.kind === "direct" ? scope.enrollmentId : null,
         authorId: user.id,
         strengths: input.strengths,
         weaknesses: input.weaknesses,
         opportunities: input.opportunities,
         threats: input.threats,
         notes: input.notes,
-        sharedWithTrainee: input.sharedWithTrainee,
+        sharedWithTrainee: false,
       },
       select: swotSelect,
     });
@@ -239,7 +362,7 @@ export const swotService = {
       select: { userId: true },
     });
     const swots = await prisma.traineeSwot.findMany({
-      where: { batchId, traineeId: { in: enrollments.map((row) => row.userId) } },
+      where: { traineeId: { in: enrollments.map((row) => row.userId) } },
       select: { traineeId: true, createdAt: true },
       orderBy: { createdAt: "desc" },
     });
@@ -262,8 +385,26 @@ export const swotService = {
   },
 
   async suggest(user: AuthUser, traineeId: string, batchId: string) {
-    await trainerCanAccessBatch(user, batchId);
-    const enrollment = await requireEnrolled(traineeId, batchId);
+    const scopes = await accessibleScopes(user, traineeId);
+    const scope = resolveScope(scopes, batchId);
+    if (!scope) {
+      const asBatch = await prisma.programBatch.findUnique({ where: { id: batchId }, select: { id: true } });
+      if (asBatch) {
+        await trainerCanAccessBatch(user, batchId);
+        throw ApiError.notFound("That trainee is not enrolled in this batch.");
+      }
+      await trainerCanAccessDirectEnrollment(user, batchId);
+      throw ApiError.notFound("That trainee is not enrolled in this course.");
+    }
+
+    const enrollment =
+      scope.kind === "batch"
+        ? await requireEnrolled(traineeId, scope.id)
+        : await prisma.enrollment.findFirstOrThrow({
+            where: { id: scope.enrollmentId, userId: traineeId, status: { not: "REMOVED" } },
+            select: { id: true, programId: true, overallProgress: true },
+          });
+
     const attempts = await prisma.assessmentAttempt.findMany({
       where: {
         enrollmentId: enrollment.id,
@@ -303,48 +444,14 @@ export const swotService = {
       where: { id: traineeId },
       select: { id: true, name: true, email: true, role: true },
     });
-    if (!trainee || trainee.role !== Role.TRAINEE) {
+    if (!trainee || !isLearner(trainee.role)) {
       throw ApiError.notFound("Trainee not found");
     }
-    const rows = await prisma.traineeSwot.findMany({
-      where: { traineeId },
-      select: swotSelect,
-      orderBy: { createdAt: "desc" },
-    });
-    const byBatch = new Map<string, ReturnType<typeof toSwot>[]>();
-    for (const row of rows) {
-      const swot = toSwot(row);
-      const list = byBatch.get(swot.batchId) ?? [];
-      list.push(swot);
-      byBatch.set(swot.batchId, list);
-    }
+    const history = await versionsForTrainee(traineeId);
     return {
       trainee: { id: trainee.id, name: trainee.name, email: trainee.email },
-      batches: [...byBatch.values()].map((history) => ({
-        batchId: history[0].batchId,
-        batchName: history[0].batchName,
-        programTitle: history[0].programTitle,
-        latest: history[0],
-        history,
-      })),
+      latest: history[0] ?? null,
+      history,
     };
-  },
-
-  async traineeShared(user: AuthUser) {
-    const rows = await prisma.traineeSwot.findMany({
-      where: { traineeId: user.id, sharedWithTrainee: true },
-      select: swotSelect,
-      orderBy: { createdAt: "desc" },
-    });
-    const seen = new Set<string>();
-    const swots = [];
-    for (const row of rows) {
-      if (seen.has(row.batchId)) {
-        continue;
-      }
-      seen.add(row.batchId);
-      swots.push({ ...toSwot(row), notes: "" });
-    }
-    return { swots };
   },
 };

@@ -4,9 +4,10 @@ export const createUserSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
     email: z.string().trim().toLowerCase().pipe(z.email()),
-    role: z.enum(["SUPER_ADMIN", "ADMIN", "TRAINER", "TRAINEE", "TEAM_LEAD"]),
+    role: z.enum(["SUPER_ADMIN", "ADMIN", "TRAINER", "TRAINEE", "TEAM_LEAD", "SALES_EXECUTIVE"]),
     password: z.string().min(8).max(128),
     teamName: z.string().trim().max(80).optional(),
+    managedByTeamLeadId: z.string().uuid().optional(),
   })
   .superRefine((value, ctx) => {
     if (value.role === "TEAM_LEAD" && !value.teamName?.trim()) {

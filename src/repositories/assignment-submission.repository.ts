@@ -60,11 +60,20 @@ export const assignmentSubmissionRepository = {
     });
   },
 
-  findForAssignment(assignmentId: string, batchId?: string) {
+  findForAssignment(assignmentId: string, batchId?: string, directEnrollmentIds: string[] = []) {
     return prisma.assignmentSubmission.findMany({
       where: {
         assignmentId,
-        ...(batchId ? { enrollment: { batchId } } : {}),
+        ...(batchId
+          ? {
+              enrollment: {
+                OR: [
+                  { batchId },
+                  ...(directEnrollmentIds.length > 0 ? [{ id: { in: directEnrollmentIds }, batchId: null }] : []),
+                ],
+              },
+            }
+          : {}),
       },
       include: {
         enrollment: {
