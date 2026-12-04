@@ -1,0 +1,35 @@
+# Production backend (DigitalOcean prod-1). The frontend (lms-frontend) proxies /api/v1 and
+# /uploads to it as http://backend:5000 on the shared `lms` Docker network;
+# lms.salesradar.live goes Cloudflare Tunnel -> frontend -> backend. Run through deploy.sh.
+# Settings: ${LMS_HOME}/shared/backend.env on the server (mounted as /app/.env), never in git.
+# Postgres is the DigitalOcean managed database `pg-prod` (database `lms`). Files live in R2.
+name: lms-backend
+
+x-backend: &backend
+  build: ../..
+  image: lms-backend:${TAG:-dev}
+  volumes:
+    - ${LMS_HOME:?set LMS_HOME}/shared/backend.env:/app/.env:ro
+    # CA of the managed database: LMS_DATABASE_URL uses sslmode=require&sslaccept=strict&sslcert=/etc/lms/pg-ca.crt
+    - ${LMS_HOME:?set LMS_HOME}/shared/pg-ca.crt:/etc/lms/pg-ca.crt:ro
+
+services:
+  backend:
+    <<: *backend
+    restart: unless-stopped
+    networks:
+      default: {}
+      lms: { aliases: [backend] }
+    # Localhost only, for health checks; users reach it through the frontend.
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-5000}:5000"
+
+  # One-off: `prisma migrate deploy`, run by deploy.sh before the new backend starts.
+  migrate:
+    <<: *backend
+    profiles: [migrate]
+    command: ["npx", "prisma", "migrate", "deploy"]
+
+networks:
+  lms:
+    external: true
